@@ -62,10 +62,10 @@ export interface PreviewBuildSidecarV1 {
   /** The engine's write hold on the task's workspace (PR #22 re-review),
    * under a name main chose (PR #25 review B1). */
   previewBuildReserve(input: { projectId: string; chatId: string; holdId: string }): Promise<{ holdId: string | null; refusal: "busy" | null }>;
-  previewBuildRelease(input: { holdId: string }): Promise<{ holdId: string; released: boolean }>;
+  previewBuildRelease(input: { holdId: string; chatId: string }): Promise<{ holdId: string; released: boolean }>;
   /** Main's own holds after an engine start, and whether an earlier app
    * run's builds have all ended (PR #25 review B2). */
-  previewBuildHolds(input: { holds: { holdId: string; chatId: string }[]; leftoversSettled: boolean }): Promise<{ held: number; blocking: boolean }>;
+  previewBuildHolds(input: { holds: { holdId: string; chatId: string }[]; pending: { holdId: string; chatId: string }[]; leftoversSettled: boolean }): Promise<{ held: number; blocking: boolean }>;
 }
 
 /** Where a job may write and what it may never touch: shown in the box and
@@ -98,6 +98,9 @@ export interface PreviewBuildOptionsV1 {
   sidecar(): PreviewBuildSidecarV1 | undefined;
   /** A new hold name (`pbh_` + 32 hex); random unless a test sets it. */
   newHoldId?(): string;
+  /** main's own box: the person confirms an earlier build's processes are
+   * gone (PR #25 re-review B2); true only for that yes. */
+  confirmLeftovers?(): Promise<boolean>;
   /** main's native box; true only for the person's "예". */
   confirm(consent: PreviewBuildConsentV1): Promise<boolean>;
   /** `node` and the package manager, or null when not found on this computer. */
@@ -188,17 +191,22 @@ export class PreviewBuildManagerV1 {
   /** Processes an earlier app run left that could not be ended (re-review
    * B3): kept on record, and no build starts while any lives. */
   #orphans: PreviewRunningRecordV1[] = [];
-  /** Holds main has (reserved, not yet released): hold → task. Sent to each
-   * new engine, which keeps exactly these as this app's (PR #25 review B2). */
-  readonly #holds = new Map<string, string>();
-  /** Holds whose release did not reach an engine (it was stopped or
-   * restarting). The engine keeps holds across its own restarts (ADE
-   * stabilization A), so each is sent again once an engine is ready. */
-  readonly #unreleased = new Set<string>();
+  /** Holds main knows of: hold → task and whether the engine's answer came
+   * (`held`) or not yet (`pending`). The engine is the truth (PR #25
+   * re-review B1): each new engine gets the held ones to keep and the pending
+   * ones to keep only if it already holds them, never to make. */
+  readonly #holds = new Map<string, { chatId: string; state: "pending" | "held" }>();
+  /** Holds to free by name whose release has had no answer yet (the engine
+   * stopped, restarted, or was still checking its storage). Any answer is
+   * final (`released` true or false); only no answer is tried again. */
+  readonly #unreleased = new Map<string, string>();
   #retry: ReturnType<typeof setTimeout> | undefined;
   #recheck: ReturnType<typeof setTimeout> | undefined;
   /** `recoverLeftovers` has looked at an earlier app run's processes. */
   #leftoversChecked = false;
+  /** The record of that run was not there: nothing proves its builds ended
+   * (PR #25 re-review B2). Only the person's confirmation clears it. */
+  #recordMissing = false;
   /** The engine still blocks for holds it could not confirm. */
   #engineBlocking = false;
 
@@ -206,55 +214,112 @@ export class PreviewBuildManagerV1 {
     this.#options = options;
   }
 
+  /** Whether every process an earlier app run's build left is proven gone:
+   * its record was read (looked at again here when it could not be) and each
+   * process is gone; a record not there, unreadable, or a job caught between
+   * its start and its record is not proof (PR #25 re-review B2). */
+  #leftoversSettled(): boolean {
+    if (!this.#leftoversChecked || this.#recordMissing) return false;
+    return !this.#orphansAlive();
+  }
+
+  /** The record or the process list could not be read when last looked at. */
+  #unreadable(): boolean {
+    return this.#orphans.some(record => record.processes.some(entry => entry.started === "unreadable"));
+  }
+
   /** A (new) engine is ready: it learns main's holds and whether an earlier
-   * run's builds are over, then releases that could not be sent go again. */
-  engineReady(): void {
+   * run's builds are over, then releases that had no answer go again. */
+  engineReady(): Promise<void> {
     const sidecar = this.#options.sidecar();
-    if (!sidecar) { this.#retryLater(); return; }
-    const leftoversSettled = this.#leftoversChecked && !this.#orphansAlive();
-    void sidecar.previewBuildHolds({ holds: [...this.#holds].map(([holdId, chatId]) => ({ holdId, chatId })), leftoversSettled })
+    if (!sidecar) { this.#retryLater(); return Promise.resolve(); }
+    const leftoversSettled = this.#leftoversSettled();
+    const list = (state: "pending" | "held") => [...this.#holds].filter(([, hold]) => hold.state === state).map(([holdId, hold]) => ({ holdId, chatId: hold.chatId }));
+    return sidecar.previewBuildHolds({ holds: list("held"), pending: list("pending"), leftoversSettled })
       .then(result => {
         this.#engineBlocking = result.blocking;
         if (result.blocking) this.#recheckLeftovers();
         const holds = [...this.#unreleased];
         this.#unreleased.clear();
-        for (const hold of holds) this.#releaseHold(hold);
+        for (const [hold, chatId] of holds) this.#sendRelease(hold, chatId);
       }, () => this.#retryLater());
   }
 
-  /** For tests and probes (never IPC): releases still to send, holds held,
+  /** For tests and probes (never IPC): releases still to send, holds known,
    * and whether the engine still blocks for an earlier build. */
-  get unreleasedHolds(): string[] { return [...this.#unreleased]; }
-  get heldHolds(): string[] { return [...this.#holds.keys()]; }
+  get unreleasedHolds(): string[] { return [...this.#unreleased.keys()]; }
+  get heldHolds(): string[] { return [...this.#holds].filter(([, hold]) => hold.state === "held").map(([id]) => id); }
+  get pendingHolds(): string[] { return [...this.#holds].filter(([, hold]) => hold.state === "pending").map(([id]) => id); }
   get engineBlocking(): boolean { return this.#engineBlocking; }
 
-  #releaseHold(hold: string): void {
+  /** Asks the engine for a hold under a name main chose; held only on its
+   * answer. No answer: the name is freed by release until one answers. */
+  async #reserve(sidecar: PreviewBuildSidecarV1, projectId: string, chatId: string, hold: string): Promise<boolean> {
+    this.#holds.set(hold, { chatId, state: "pending" });
+    let answer: { holdId: string | null } | null = null;
+    try { answer = await sidecar.previewBuildReserve({ projectId, chatId, holdId: hold }); } catch { answer = null; }
+    if (answer?.holdId === hold) {
+      // A release asked meanwhile (the start was called off) keeps going.
+      if (this.#holds.has(hold)) this.#holds.set(hold, { chatId, state: "held" });
+      return this.#holds.has(hold);
+    }
+    if (answer) this.#holds.delete(hold); else this.#releaseHold(hold, chatId);
+    return false;
+  }
+
+  #releaseHold(hold: string, chatId?: string): void {
+    const chat = chatId ?? this.#holds.get(hold)?.chatId;
     this.#holds.delete(hold);
+    if (chat !== undefined) this.#sendRelease(hold, chat);
+  }
+
+  #sendRelease(hold: string, chatId: string): void {
     const sidecar = this.#options.sidecar();
-    if (!sidecar) { this.#keepUnreleased(hold); return; }
-    void sidecar.previewBuildRelease({ holdId: hold }).catch(() => this.#keepUnreleased(hold));
+    if (!sidecar) { this.#keepUnreleased(hold, chatId); return; }
+    void sidecar.previewBuildRelease({ holdId: hold, chatId }).catch(() => this.#keepUnreleased(hold, chatId));
   }
 
   /** Kept for the next ready engine, and tried again shortly: a new engine
    * answers only once its storage check is done. */
-  #keepUnreleased(hold: string): void {
-    this.#unreleased.add(hold);
+  #keepUnreleased(hold: string, chatId: string): void {
+    this.#unreleased.set(hold, chatId);
     this.#retryLater();
   }
 
   #retryLater(): void {
     if (this.#retry) return;
-    this.#retry = setTimeout(() => { this.#retry = undefined; this.engineReady(); }, PREVIEW_BUILD_RELEASE_RETRY_MS);
+    this.#retry = setTimeout(() => { this.#retry = undefined; void this.engineReady(); }, PREVIEW_BUILD_RELEASE_RETRY_MS);
     (this.#retry as { unref?: () => void }).unref?.();
   }
 
-  /** While the engine blocks for an earlier run's build, look again later:
-   * once its processes are gone, the engine lets go (a safe release only
-   * after no owning process is left). */
+  /** While the engine blocks for an earlier run's build, look again later
+   * (the record read again, each process probed): once they are proven gone
+   * the engine lets go. */
   #recheckLeftovers(): void {
     if (this.#recheck) return;
-    this.#recheck = setTimeout(() => { this.#recheck = undefined; this.engineReady(); }, PREVIEW_BUILD_LEFTOVER_RECHECK_MS);
+    this.#recheck = setTimeout(() => { this.#recheck = undefined; void this.engineReady(); }, PREVIEW_BUILD_LEFTOVER_RECHECK_MS);
     (this.#recheck as { unref?: () => void }).unref?.();
+  }
+
+  /** The person's way out when nothing can prove an earlier build ended (a
+   * record lost, a process that cannot be probed): main's own box says what
+   * may still write; on yes the earlier record is cleared and the engine is
+   * told. */
+  async #confirmLeftovers(): Promise<{ confirmed: boolean; unconfirmed: boolean }> {
+    const asked = this.#options.confirmLeftovers ? await this.#options.confirmLeftovers() : false;
+    if (asked) {
+      // What could not be known goes (a record lost or unreadable, a job
+      // caught before its first record); a process still recorded is
+      // looked at again, and one that lives keeps blocking.
+      this.#orphans = this.#orphans.map(record => ({ ...record, processes: record.processes.filter(entry => entry.started !== "unreadable" && entry.started !== "starting") }))
+        .filter(record => record.processes.length);
+      this.#recordMissing = false;
+      this.#leftoversChecked = true;
+      this.#saveRunning();
+      this.#options.log("preview build leftovers confirmed gone by the person");
+      await this.engineReady();
+    }
+    return { confirmed: asked, unconfirmed: this.#engineBlocking };
   }
 
   /** For tests and probes (never IPC): the live leaders' ids. */
@@ -269,20 +334,41 @@ export class PreviewBuildManagerV1 {
   /** The app starts: processes a job left when the app ended without
    * stopping them are ended, if they are still the same processes. */
   recoverLeftovers(): number {
+    const ended = this.#recover();
+    // An engine already running learns the outcome now (PR #25 review B2),
+    // an unreadable one too: it keeps blocking, and main looks again.
+    if (this.#options.sidecar()) void this.engineReady();
+    return ended;
+  }
+
+  #recover(): number {
     let ended = 0;
     let records: PreviewRunningRecordV1[] | null;
+    this.#leftoversChecked = true;
     try { records = this.#options.loadRunning(); } catch {
       // A record that cannot be read may name processes still alive: no
-      // build starts until it can be (re-review B3).
+      // build starts until it can be (re-review B3); it is read again on
+      // each recheck (PR #25 re-review B2).
       this.#orphans = [{ leader: 0, processes: [{ pid: 0, started: "unreadable" }] }];
       this.#options.log("preview build record unreadable");
-      this.#leftoversChecked = true;
+      return 0;
+    }
+    // Not there: nothing proves an earlier build ended (PR #25 re-review B2).
+    if (records === null) this.#recordMissing = true;
+    let table: PreviewProcessV1[];
+    try { table = this.#options.processes(); } catch {
+      // The process list could not be read: nothing is proven gone.
+      this.#orphans = [{ leader: 0, processes: [{ pid: 0, started: "unreadable" }] }];
+      this.#options.log("preview build processes unreadable");
       return 0;
     }
     const survivors: PreviewRunningRecordV1[] = [];
     for (const record of records ?? []) {
+      // A job recorded before its program started, never updated (the app
+      // ended in between): which processes it had is unknown.
+      if (record.processes.some(entry => entry.started === "starting")) { survivors.push(record); continue; }
       // The group too: members created after the last look have its number.
-      const members = this.#groupMembers(record.leader, record.leaderStarted ?? null);
+      const members = this.#groupMembers(table, record.leader, record.leaderStarted ?? null);
       const all = new Map(record.processes.map(entry => [entry.pid, entry.started]));
       for (const member of members) all.set(member.pid, member.started);
       const left: { pid: number; started: string }[] = [];
@@ -298,18 +384,13 @@ export class PreviewBuildManagerV1 {
     try { this.#options.saveRunning(survivors); } catch { /* best effort */ }
     if (ended) this.#options.log(`preview build leftovers ended: ${ended}`);
     if (survivors.length) this.#options.log(`preview build leftovers remain: ${survivors.reduce((sum, record) => sum + record.processes.length, 0)}`);
-    this.#leftoversChecked = true;
-    // An engine already running learns the outcome now (PR #25 review B2).
-    if (this.#options.sidecar()) this.engineReady();
     return ended;
   }
 
   /** Processes in group `leader` that are this job's (re-review B3): when
    * the number belongs to another process now (a reused id), none. */
-  #groupMembers(leader: number, leaderStarted: string | null): { pid: number; started: string }[] {
+  #groupMembers(all: PreviewProcessV1[], leader: number, leaderStarted: string | null): { pid: number; started: string }[] {
     if (!Number.isSafeInteger(leader) || leader <= 1) return [];
-    let all: PreviewProcessV1[];
-    try { all = this.#options.processes(); } catch { return []; }
     const owner = all.find(entry => entry.pid === leader);
     if (owner && (leaderStarted === null || owner.started !== leaderStarted)) return owner.started === leaderStarted ? all.filter(entry => entry.pgid === leader) : [];
     return all.filter(entry => entry.pgid === leader);
@@ -317,8 +398,11 @@ export class PreviewBuildManagerV1 {
 
   /** Orphans of an earlier run still alive (re-checked, record kept current). */
   #orphansAlive(): boolean {
+    // Unreadable last time: read again now (PR #25 re-review B2), so a
+    // record that became readable lets go without restarting the app.
+    if (this.#unreadable()) this.#recover();
     if (!this.#orphans.length) return false;
-    if (this.#orphans.some(record => record.processes.some(entry => entry.started === "unreadable"))) return true;
+    if (this.#unreadable() || this.#orphans.some(record => record.processes.some(entry => entry.started === "starting"))) return true;
     this.#orphans = this.#orphans.map(record => ({ ...record, processes: record.processes.filter(entry => this.#options.isAlive(entry.pid, entry.started)) }))
       .filter(record => record.processes.length);
     this.#saveRunning();
@@ -340,6 +424,8 @@ export class PreviewBuildManagerV1 {
         return { action: "cancel", job: this.#view(key, Number.MAX_SAFE_INTEGER) };
       }
       case "start": return this.#start(key, request.projectId, request.chatId, request.step);
+      case "leftovers": return { action: "leftovers", unconfirmed: this.#engineBlocking };
+      case "confirmLeftovers": return { action: "confirmLeftovers", ...(await this.#confirmLeftovers()) };
     }
   }
 
@@ -457,16 +543,9 @@ export class PreviewBuildManagerV1 {
       const sidecar = this.#options.sidecar();
       if (!sidecar) return answer("busy");
       // Main names the hold (PR #25 review B1): an answer lost on the way
-      // back still leaves a name to release.
+      // back still leaves a name to release; held only on the engine's answer.
       const hold = this.#options.newHoldId?.() ?? `pbh_${randomUUID().replace(/-/g, "")}`;
-      this.#holds.set(hold, chatId);
-      let reserved: { holdId: string | null } | null = null;
-      try { reserved = await sidecar.previewBuildReserve({ projectId, chatId, holdId: hold }); } catch { reserved = null; }
-      if (reserved?.holdId !== hold) {
-        // Refused: nothing held. No answer: perhaps held, so release it by name.
-        if (reserved) this.#holds.delete(hold); else this.#releaseHold(hold);
-        return answer("busy");
-      }
+      if (!(await this.#reserve(sidecar, projectId, chatId, hold))) return answer("busy");
       let handed = false;
       try {
         for (let asked = 1; ; asked++) {
@@ -489,7 +568,7 @@ export class PreviewBuildManagerV1 {
         handed = true;
         return answer("started", base);
       } finally {
-        if (!handed) this.#releaseHold(hold);
+        if (!handed) this.#releaseHold(hold, chatId);
       }
     } finally {
       if (this.#pending.get(key) === pending) this.#pending.delete(key);
@@ -509,6 +588,12 @@ export class PreviewBuildManagerV1 {
     };
     this.#jobs.set(key, job);
     this.#append(job, `$ ${[plan.packageManager, ...args].join(" ")}`);
+    // On record before anything runs (PR #25 re-review B2); unrecorded, it does not run.
+    if (!this.#saveRunning()) {
+      this.#append(job, "could not record the build before starting it");
+      this.#finish(job, null);
+      return job.base;
+    }
     let child: ChildProcess;
     try {
       child = this.#options.spawn(confined.program, confined.args, {
@@ -607,12 +692,20 @@ export class PreviewBuildManagerV1 {
     this.#saveRunning();
   }
 
-  #saveRunning(): void {
+  /** Writes the record; false when it could not be written. */
+  #saveRunning(): boolean {
+    // An earlier record that could not be read is never overwritten: it is
+    // read again on each recheck (PR #25 re-review B2). No build starts meanwhile.
+    if (this.#unreadable()) return false;
     const records = [...this.#jobs.values()].filter(job => job.state === "running" || job.leftovers > 0)
-      .map(job => ({ leader: job.pid ?? 0, ...(job.pid !== undefined && job.seen.has(job.pid) ? { leaderStarted: job.seen.get(job.pid)! } : {}),
-        processes: [...job.seen].map(([pid, started]) => ({ pid, started })) }));
+      .map(job => job.pid === undefined && job.state === "running"
+        // Recorded before its program starts (PR #25 re-review B2): an app
+        // that ends before the next record leaves proof of a job, not none.
+        ? { leader: 0, processes: [{ pid: 0, started: "starting" }] }
+        : { leader: job.pid ?? 0, ...(job.pid !== undefined && job.seen.has(job.pid) ? { leaderStarted: job.seen.get(job.pid)! } : {}),
+          processes: [...job.seen].map(([pid, started]) => ({ pid, started })) });
     // Orphans of an earlier run stay on record until they are gone (re-review B3).
-    try { this.#options.saveRunning([...this.#orphans.filter(record => record.leader !== 0), ...records]); } catch { /* best effort */ }
+    try { this.#options.saveRunning([...this.#orphans, ...records]); return true; } catch { return false; }
   }
 
   /** The group number is still this job's (re-review B3): its leader is
@@ -630,7 +723,7 @@ export class PreviewBuildManagerV1 {
     if (job.hold) {
       const hold = job.hold;
       job.hold = null;
-      this.#releaseHold(hold);
+      this.#releaseHold(hold, job.chatId);
     }
     if (job.temp) {
       const temp = job.temp;

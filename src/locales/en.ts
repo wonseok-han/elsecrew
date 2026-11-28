@@ -1419,6 +1419,8 @@ export const en: Record<MessageKey, string> = {
   "m5.previewBuild.status.refused": "This cannot run right now. Check the task, then try again.",
   "m5.previewBuild.status.changed": "It changed after you agreed, so nothing ran. Press again to check what changed.",
   "m5.previewBuild.status.cancelledStart": "Stopped while asking, so nothing ran.",
+  "m5.previewBuild.unconfirmed": "A build that was running when the app last ended may still be writing, so team work, saving, merging and deleting are held. If you restarted the computer or checked that it has ended, you can release them.",
+  "m5.previewBuild.confirmLeftovers": "I checked, it has ended",
   "m5.previewBuild.status.leftovers": "Some programs it started have not ended. Restarting the app ends them; until then this task cannot build again.",
   "m5.history.none": "Pick a task to see its runs here.",
   "m5.history.empty": "No team member has worked yet",

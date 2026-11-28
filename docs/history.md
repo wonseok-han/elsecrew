@@ -2,6 +2,17 @@
 
 최신 macOS visible combined 측정(2026-11-10, HEAD1ebf8383)은 유휴441.58MiB만400MiB 기준을 초과했다. 최대746.36MiB·잔류증분33.34MiB·입력29.7ms·main/renderer long-task35.653/55ms는 이번 단회에서 기준 이내다. 진단 FAIL이며 전체G6/10회 반복 통과는 아니다. 시험 앱/임시 프로젝트는 정리했다. 유휴 예산은 사용자 승인으로512MiB로 변경했으며 과거 FAIL은 보존한다. Windows 후보076e23a0 추가CI 승인·실제 재검증 및 최종 통합·출시 검증이 남는다.
 
+### 2026-12-01 · by Claude Opus 5.5 (claude-opus-5-5) — PR #25 재검토(유령 예약·기록 누락 시 보호 해제) 반영 (`orca/ade-stab-a-engine`)
+재검토 `~/Documents/elsecrew-ade-stab-2026-11-27/REVIEW-pr25-2.md`(대상 7cc2f1d0). 11-28 WIP(ea2a40c7, 절전으로 끊김)를 이어 마무리하고 한 커밋으로 정리했다. `feature/ade`(be947418)는 이미 조상이라 충돌 없음. 현행 설명은 architecture "빌드 쓰기 예약의 재시작".
+
+- **B1 유령 예약**: 예약 상태를 엔진 한 곳에서 수렴시킨다. main은 응답 받은 예약만 `holds`, 응답 대기 중은 `pending`으로 보내고(`preview.buildHolds {holds, pending, leftoversSettled}`), 엔진은 `pending` 중 이미 가진 것만 남긴다. 다른 작업의 이름은 오류 대신 `busy`, 해제는 `{holdId, chatId}`로 작업에 묶었다(남의 것은 `released:false`, 확정 답이라 재시도 없음).
+- **B2 기록 누락 시 보호 해제**: 빌드 프로그램을 띄우기 전에 `running.json`에 `starting` 기록(못 쓰면 안 띄움). 기록 없음·읽기 실패·`starting`·`ps` 목록 실패·개별 조회 실패(종료 코드 1+빈 출력만 '없음', `mayBeSameProcessAlive`)는 모두 미확인. 읽지 못한 기록은 덮어쓰지 않고 볼 때마다 다시 읽는다(재확인 타이머와 빌드 시작 모두 — 이번에 시작 경로도 추가). 사람의 확인(빌드 막대 안내 → main 자체 대화상자)은 알 수 없던 것만 지우고 기록된 프로세스는 다시 살핀다(이번에 '모두 지움'에서 좁힘). 삭제(`deleteChat`·`deleteProject`)는 보류가 닿으면 거절, 삭제 마무리는 보류가 있으면 대기.
+- **이번에 찾은 결함**: 기록을 읽지 못했을 때 `recoverLeftovers`가 엔진에 알리지 않고 돌아가, main이 차단 상태·10초 재확인·화면 안내를 놓쳤다. 항상 알리게 고쳤다(시험이 찾음).
+- **속성 시험으로 증명**: sidecar `build_holds_converge_whatever_order_reserves_refusals_releases_syncs_and_restarts_come`(6 시드×28걸음), Node `PR #25 re-review B1 (property): …`(실제 `PreviewBuildManagerV1` + 순서대로 처리·답을 시험이 풀어 주는·멈추면 일부 처리 후 답 유실인 엔진 모형, 20 시드×60걸음). 불변식은 매 걸음 ① 실행 중 빌드의 작업은 보류됨 ② 엔진 보류 ⊆ main이 아는 보류(보유·대기·해제 중), 끝에 ③ 조용해지면 엔진 보류 = 실행 중 빌드, 다 끝나면 비어 있음. **돌연변이 확인**: 엔진이 `pending`을 무조건 만들게 바꾸면 Rust가 시드 1·2걸음에서, main이 대기 예약을 `holds`로 보내게(옛 방식) 바꾸면 Node가 시드 3·40걸음에서 실패했다. 처음 두 속성 시험은 마지막 동기화가 유령을 지워 놓쳤고, ②를 매 걸음 넣어 잡게 했다. 결정적 시험 `a list sent while a reserve awaits its answer never makes the hold the engine refused`, B2 Node 3건, `a_task_a_build_holds_cannot_be_deleted_and_no_files_go_meanwhile`.
+- **검증**: `pnpm build`, `npm test` 1055/1055, `cargo test --workspace` core 272·protocol 75·sidecar 991·통합 16 실패 0(sidecar 937초), `m5:check:history` missing 0, `git diff --check`.
+- **남은 한계**: `ps` 자체가 계속 실패하는 컴퓨터에서는 기록된 프로세스를 끝내 확인하지 못해 사람의 확인으로도 풀리지 않는다(드묾, 추정). 1초 안에 생겼다 그룹을 떠난 자손을 못 찾는 기존 한계는 그대로.
+- **다음 할 일**: PR #25 CI 통과 확인 뒤 Codex 재확인·머지 판단. 머지 뒤 후속(원장 쓰기 증분화, Codex `failed at initialize` 원인)은 따로.
+
 ### 2026-11-27 · by Claude Opus 5.5 (claude-opus-5-5) — PR #25 검토(차단 2·중요 5·경미 2) 반영 (`orca/ade-stab-a-engine`)
 검토 `~/Documents/elsecrew-ade-stab-2026-11-27/REVIEW-pr25.md`(대상 ce0bf4b1). 원칙: 확인에 실패하면 보호를 유지하고, 사람이 볼 안내와 안전한 해제 경로(소유 프로세스가 없음을 확인한 뒤)를 둔다. 현행 설명은 architecture "엔진 루프와 실행 시작".
 

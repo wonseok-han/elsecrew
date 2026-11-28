@@ -161,7 +161,7 @@ function runner(overrides: Partial<PreviewBuildOptionsV1> = {}, planOverrides: P
   const released: string[] = [];
   const temps: string[] = [];
   let reserve: "ok" | "busy" | "lost" = "ok";
-  const syncs: { holds: { holdId: string; chatId: string }[]; leftoversSettled: boolean }[] = [];
+  const syncs: { holds: { holdId: string; chatId: string }[]; pending: { holdId: string; chatId: string }[]; leftoversSettled: boolean }[] = [];
   let engineBlocks = false;
   let records: unknown = null;
   /** Processes "alive" now, by pid → start time (the fake process table). */
@@ -846,7 +846,7 @@ test("PR #25 review B2: each new engine learns main's holds, and leftovers count
   // Before the app has looked at an earlier run's leftovers: not settled.
   r.manager.engineReady();
   await wait(5);
-  assert.deepEqual(r.syncs.at(-1), { holds: [{ holdId: hold, chatId: "c1" }], leftoversSettled: false });
+  assert.deepEqual(r.syncs.at(-1), { holds: [{ holdId: hold, chatId: "c1" }], pending: [], leftoversSettled: false });
   // Looked, an earlier run's process still alive: still not settled, and
   // the engine keeps blocking; main looks again later.
   r.table.set(900, { ppid: 1, pgid: 900, started: "immortal" });
@@ -860,7 +860,7 @@ test("PR #25 review B2: each new engine learns main's holds, and leftovers count
   r.table.delete(900);
   r.manager.engineReady();
   await wait(5);
-  assert.deepEqual(r.syncs.at(-1), { holds: [{ holdId: hold, chatId: "c1" }], leftoversSettled: true });
+  assert.deepEqual(r.syncs.at(-1), { holds: [{ holdId: hold, chatId: "c1" }], pending: [], leftoversSettled: true });
   assert.equal(r.manager.engineBlocking, false);
   // The job ends: the hold leaves main's list.
   r.children[0]!.emit("close", 0);
@@ -870,3 +870,263 @@ test("PR #25 review B2: each new engine learns main's holds, and leftovers count
   assert.deepEqual(r.syncs.at(-1)!.holds, []);
 });
 
+/** The engine's build holds as `work_scope.rs` keeps them, behind one pipe:
+ * calls are handled in the order sent, and each answer reaches main only
+ * when the test lets it (or never, when the engine stops first). */
+function holdEngine() {
+  type Call = { method: "reserve" | "release" | "holds"; input: any; resolve: (value: unknown) => void; reject: (error: Error) => void };
+  let written = new Map<string, string>();
+  const team = new Set<string>();
+  let queue: Call[] = [];
+  let up = true;
+  const handle = (call: Call): unknown => {
+    const { input } = call;
+    if (call.method === "reserve") {
+      const held = written.get(input.holdId);
+      if (held === input.chatId) return { holdId: input.holdId, refusal: null };
+      if (held !== undefined || team.has(input.chatId) || [...written.values()].includes(input.chatId)) return { holdId: null, refusal: "busy" };
+      written.set(input.holdId, input.chatId);
+      return { holdId: input.holdId, refusal: null };
+    }
+    if (call.method === "release") {
+      const released = written.get(input.holdId) === input.chatId;
+      if (released) written.delete(input.holdId);
+      return { holdId: input.holdId, released };
+    }
+    // The list replaces this app's holds; a pending one is kept only if held.
+    const next = new Map<string, string>(input.holds.map((hold: { holdId: string; chatId: string }) => [hold.holdId, hold.chatId]));
+    for (const hold of input.pending) if (written.get(hold.holdId) === hold.chatId) next.set(hold.holdId, hold.chatId);
+    written = next;
+    return { held: next.size, blocking: false };
+  };
+  const send = (method: Call["method"], input: unknown) => new Promise((resolve, reject) => { queue.push({ method, input, resolve, reject }); });
+  const plan = (chatId: string): PreviewBuildPlanResultV1 => ({ chatId, projectId: "p", worktreeId: `w-${chatId}`, workspaceIdentity: `i-${chatId}`, refusal: null, workspacePath: `/ws/${chatId}`,
+    packageManager: "npm", lockfile: true, buildScript: "vite build", buildHooks: [], dependencies: ["vite"], dependencyCount: 1, yarnBerry: false, outputDir: "dist",
+    needsInstall: false, fingerprint: "a".repeat(64), folderIdentity: "1:2", inputs: [{ name: "package.json", sha256: "b".repeat(64) }] });
+  const client = {
+    previewBuildPlan: async ({ chatId }: { chatId: string }) => plan(chatId),
+    previewBuildReserve: (input: unknown) => send("reserve", input),
+    previewBuildRelease: (input: unknown) => send("release", input),
+    previewBuildHolds: (input: unknown) => send("holds", input),
+  };
+  return {
+    team,
+    get written() { return written; },
+    get queued() { return queue.length; },
+    /** Holds named by releases on their way (not handled yet). */
+    get releasing() { return queue.filter(call => call.method === "release").map(call => call.input.holdId as string); },
+    sidecar: () => (up ? client : undefined) as never,
+    /** The next `count` calls are handled and answered, in order. */
+    deliver(count = Infinity) {
+      while (count-- > 0 && queue.length) { const call = queue.shift()!; call.resolve(handle(call)); }
+    },
+    /** The engine stops: what it had not answered is lost; some of it was
+     * handled (and written) first, some never reached it. */
+    stop(handled: (index: number) => boolean) {
+      const lost = queue;
+      queue = [];
+      lost.forEach((call, index) => { if (handled(index)) handle(call); call.reject(new Error("sidecar exited")); });
+      up = false;
+    },
+    /** A new engine: the holds written survive (the same app's). */
+    start() { up = true; },
+  };
+}
+
+const turn = () => new Promise(resolve => setImmediate(resolve));
+
+test("PR #25 re-review B1 (property): main and the engine agree on build holds whatever order reserves, refusals, releases, hold lists, lost answers and restarts come in", async () => {
+  const chats = ["c1", "c2", "c3"];
+  for (let seed = 1; seed <= 20; seed++) {
+    let state = (Math.imul(seed, 0x9e3779b1) >>> 0) || 1;
+    const roll = (n: number) => { state ^= state << 13; state >>>= 0; state ^= state >>> 17; state ^= state << 5; state >>>= 0; return state % n; };
+    const engine = holdEngine();
+    let named = 0;
+    const r = runner({ sidecar: engine.sidecar, newHoldId: () => `pbh_${(++named).toString(16).padStart(32, "0")}` });
+    const starts: Promise<unknown>[] = [];
+    const closed = new Set<number>();
+    const live = () => r.children.map((child, index) => ({ child, chat: String(r.spawns[index]!.cwd).slice("/ws/".length) })).filter(({ child }) => !closed.has(child.pid));
+    const invariants = (label: string) => {
+      // Every running build's task stays held.
+      for (const { chat } of live()) assert.ok([...engine.written.values()].includes(chat), `seed ${seed} ${label}: a running build of ${chat} lost its hold`);
+      // No ghost: every hold the engine keeps is one main knows of (held,
+      // awaiting its answer, or being released), so nothing stays for good.
+      const known = new Set([...r.manager.heldHolds, ...r.manager.pendingHolds, ...r.manager.unreleasedHolds, ...engine.releasing]);
+      for (const hold of engine.written.keys()) assert.ok(known.has(hold), `seed ${seed} ${label}: the engine keeps ${hold} main does not know of`);
+    };
+    /** Everything in flight gets through: starts answered, releases sent, the list synced. */
+    const drain = async () => {
+      for (let round = 0; round < 40; round++) {
+        engine.deliver();
+        await turn();
+        await wait(1);
+        if (!engine.queued && !r.manager.pendingHolds.length) break;
+      }
+      await Promise.allSettled(starts);
+      // A closed build's end (pipes, its group) settles before its release.
+      await settle();
+      for (let round = 0; round < 40; round++) {
+        void r.manager.engineReady();
+        engine.deliver();
+        await turn();
+        await wait(1);
+        if (!engine.queued && !r.manager.unreleasedHolds.length) break;
+      }
+    };
+    for (let step = 0; step < 60; step++) {
+      const chat = chats[roll(chats.length)]!;
+      switch (roll(10)) {
+        case 0: case 1: starts.push(r.ask("start", chat, { step: "build" })); break;
+        case 2: case 3: engine.deliver(1 + roll(3)); break;
+        // A list goes out (a retry timer, a recheck, or the person's yes).
+        case 4: case 8: void r.manager.engineReady(); break;
+        case 5: if (engine.team.has(chat)) engine.team.delete(chat); else engine.team.add(chat); break;
+        case 6: {
+          const running = live();
+          if (running.length) { const { child } = running[roll(running.length)]!; closed.add(child.pid); child.emit("close", 0); }
+          break;
+        }
+        case 7: {
+          engine.stop(() => roll(2) === 0);
+          await turn();
+          engine.start();
+          void r.manager.engineReady();
+          break;
+        }
+        default: await wait(25);
+      }
+      await turn();
+      invariants(`step ${step}`);
+    }
+    // Quiet with builds still running: the engine holds exactly theirs (no
+    // hold for a refused, lost or ended start).
+    engine.team.clear();
+    await drain();
+    invariants("quiet");
+    const running = live().map(({ chat }) => chat).sort();
+    assert.deepEqual([...engine.written.values()].sort(), running, `seed ${seed}: the engine holds what no build runs`);
+    assert.deepEqual(r.manager.heldHolds.length, running.length, `seed ${seed}`);
+    // Every build ends: nothing stays held anywhere.
+    for (const { child } of live()) { closed.add(child.pid); child.emit("close", 0); }
+    await drain();
+    assert.deepEqual([...engine.written], [], `seed ${seed}: a hold outlived its build`);
+    assert.deepEqual([r.manager.heldHolds, r.manager.pendingHolds, r.manager.unreleasedHolds], [[], [], []], `seed ${seed}`);
+  }
+});
+
+test("PR #25 re-review B1: a list sent while a reserve awaits its answer never makes the hold the engine refused", async () => {
+  const engine = holdEngine();
+  const r = runner({ sidecar: engine.sidecar });
+  engine.team.add("c1");
+  const start = r.ask("start", "c1", { step: "build" });
+  for (let round = 0; round < 10 && !engine.queued; round++) await turn();
+  // The retry timer fires before the answer: the list follows the reserve.
+  void r.manager.engineReady();
+  assert.deepEqual(r.manager.pendingHolds.length, 1);
+  engine.deliver();
+  assert.equal((await start).outcome, "busy");
+  await turn();
+  assert.deepEqual([...engine.written], [], "refused, then not made by the list");
+  assert.deepEqual([r.manager.heldHolds, r.manager.pendingHolds], [[], []]);
+  // Granted with the list in between: kept, and the build runs held.
+  engine.team.clear();
+  const granted = r.ask("start", "c1", { step: "build" });
+  for (let round = 0; round < 10 && !engine.queued; round++) await turn();
+  void r.manager.engineReady();
+  engine.deliver();
+  assert.equal((await granted).outcome, "started");
+  assert.deepEqual([...engine.written.values()], ["c1"]);
+});
+
+test("PR #25 re-review B2: a missing record, one caught before its program started, or a process list that cannot be read proves nothing ended", async () => {
+  // No record of the earlier run: never settled, whatever this run writes.
+  const missing = runner();
+  missing.setRecords(null);
+  missing.setEngineBlocks(true);
+  missing.manager.recoverLeftovers();
+  await wait(5);
+  assert.equal(missing.syncs.at(-1)!.leftoversSettled, false);
+  assert.equal(missing.manager.engineBlocking, true);
+  missing.setRecords([]);
+  void missing.manager.engineReady();
+  await wait(5);
+  assert.equal(missing.syncs.at(-1)!.leftoversSettled, false, "a record written later proves nothing of the earlier run");
+  // A job recorded before its program started: its processes are unknown,
+  // and no build of this run starts meanwhile.
+  const starting = runner();
+  starting.setRecords([{ leader: 0, processes: [{ pid: 0, started: "starting" }] }]);
+  starting.manager.recoverLeftovers();
+  await wait(5);
+  assert.equal(starting.syncs.at(-1)!.leftoversSettled, false);
+  assert.equal((await starting.ask("start", "c1", { step: "build" })).outcome, "leftovers");
+  // The process list cannot be read: nothing is proven gone; once it can,
+  // the next look settles it without restarting the app.
+  let table = false;
+  const blind = runner({ processes: () => { if (!table) throw new Error("ps failed"); return []; } });
+  blind.setRecords([{ leader: 900, leaderStarted: "t900", processes: [{ pid: 900, started: "t900" }] }]);
+  blind.manager.recoverLeftovers();
+  await wait(5);
+  assert.equal(blind.syncs.at(-1)!.leftoversSettled, false);
+  assert.equal((await blind.ask("start", "c1", { step: "build" })).outcome, "leftovers");
+  table = true;
+  void blind.manager.engineReady();
+  await wait(5);
+  assert.equal(blind.syncs.at(-1)!.leftoversSettled, true);
+  assert.equal((await blind.ask("start", "c1", { step: "build" })).outcome, "started");
+});
+
+test("PR #25 re-review B2: an unreadable record is read again on each look, never overwritten, and lets go once it reads", async () => {
+  const r = runner();
+  r.setRecords(new Error("bad json"));
+  r.setEngineBlocks(true);
+  r.manager.recoverLeftovers();
+  await wait(5);
+  assert.equal(r.syncs.at(-1)!.leftoversSettled, false);
+  assert.equal((await r.ask("start", "c1", { step: "build" })).outcome, "leftovers");
+  void r.manager.engineReady();
+  await wait(5);
+  assert.equal(r.syncs.at(-1)!.leftoversSettled, false);
+  assert.deepEqual(r.running, [], "the unreadable record is never overwritten");
+  // Readable now (and its process gone): the next look lets go.
+  r.setRecords([{ leader: 900, leaderStarted: "t900", processes: [{ pid: 900, started: "t900" }] }]);
+  void r.manager.engineReady();
+  await wait(5);
+  assert.equal(r.syncs.at(-1)!.leftoversSettled, true);
+  assert.equal(r.manager.engineBlocking, false);
+});
+
+test("PR #25 re-review B2: the person's yes clears what could not be known, never a process still seen alive", async () => {
+  let yes = false;
+  const asked: number[] = [];
+  const r = runner({ confirmLeftovers: async () => { asked.push(1); return yes; } });
+  r.setRecords(null);
+  r.setEngineBlocks(true);
+  r.manager.recoverLeftovers();
+  await wait(5);
+  const ask = (action: "leftovers" | "confirmLeftovers") => r.manager.request({ action, projectId: "p", chatId: "c1" });
+  assert.deepEqual(await ask("leftovers"), { action: "leftovers", unconfirmed: true });
+  // No: nothing changes.
+  assert.deepEqual(await ask("confirmLeftovers"), { action: "confirmLeftovers", confirmed: false, unconfirmed: true });
+  // Yes: settled, and the engine lets go.
+  yes = true;
+  assert.deepEqual(await ask("confirmLeftovers"), { action: "confirmLeftovers", confirmed: true, unconfirmed: false });
+  assert.equal(r.syncs.at(-1)!.leftoversSettled, true);
+  assert.equal(asked.length, 2, "main's own box each time");
+  // A recorded process that survived ending it: the yes does not hide it.
+  const alive = runner({ confirmLeftovers: async () => true });
+  alive.table.set(900, { ppid: 1, pgid: 900, started: "immortal" });
+  alive.setRecords([{ leader: 900, leaderStarted: "immortal", processes: [{ pid: 900, started: "immortal" }] }]);
+  alive.setEngineBlocks(true);
+  alive.manager.recoverLeftovers();
+  await wait(5);
+  assert.deepEqual(await alive.manager.request({ action: "confirmLeftovers", projectId: "p", chatId: "c1" }), { action: "confirmLeftovers", confirmed: true, unconfirmed: true });
+  assert.equal(alive.syncs.at(-1)!.leftoversSettled, false);
+  // The page's two calls: exact shapes both ways.
+  for (const action of ["leftovers", "confirmLeftovers"] as const) {
+    const request = validatePreviewBuildIpcRequestV1({ action, projectId: "p", chatId: "c1" });
+    assert.throws(() => validatePreviewBuildIpcRequestV1({ action, projectId: "p", chatId: "c1", confirmed: true }));
+    const result = await alive.manager.request(request);
+    assert.deepEqual(validatePreviewBuildIpcResultV1(result, request), result);
+    assert.throws(() => validatePreviewBuildIpcResultV1({ ...result, unconfirmed: "no" }, request));
+  }
+});

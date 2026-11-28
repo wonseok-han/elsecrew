@@ -382,12 +382,12 @@ async function loadMain(devServerUrl: string | undefined = undefined, requestDur
       sidecarCalls.push(`previewBuildReserve:${JSON.stringify(input)}`);
       return { holdId: input.holdId, refusal: null };
     }
-    async previewBuildHolds(input: { holds: { holdId: string; chatId: string }[]; leftoversSettled: boolean }) {
+    async previewBuildHolds(input: { holds: { holdId: string; chatId: string }[]; pending: { holdId: string; chatId: string }[]; leftoversSettled: boolean }) {
       // Each engine start's background hold list (PR #25 review B2), not a page request.
       holdSyncs.push(input);
       return { held: input.holds.length, blocking: false };
     }
-    async previewBuildRelease(input: { holdId: string }) {
+    async previewBuildRelease(input: { holdId: string; chatId: string }) {
       sidecarCalls.push(`previewBuildRelease:${input.holdId}`);
       return { holdId: input.holdId, released: true };
     }

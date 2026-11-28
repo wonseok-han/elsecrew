@@ -1787,9 +1787,12 @@ impl Sidecar {
                     if params["confirmed"] != true { return Err(invalid_params("deletion requires explicit confirmation".into())); }
                     let project_id = param_string(params, "projectId").map_err(invalid_params)?;
                     let chat_id = if action == "deleteChat" { Some(param_string(params, "chatId").map_err(invalid_params)?) } else { None };
-                    let deleted = match chat_id {
-                        Some(chat_id) => self.projects.delete_chat(&mut self.storage, project_id, chat_id, &request.request_id),
-                        None => self.projects.delete_project(&mut self.storage, project_id, &request.request_id),
+                    // A build may be writing there (PR #25 re-review B2): the
+                    // deletion is not recorded while a hold touches it.
+                    let deleted = match (self.preview_build_deletion_refusal(project_id, chat_id), chat_id) {
+                        (Some(detail), _) => Err(project::ProjectFailure::manifest(detail)),
+                        (None, Some(chat_id)) => self.projects.delete_chat(&mut self.storage, project_id, chat_id, &request.request_id),
+                        (None, None) => self.projects.delete_project(&mut self.storage, project_id, &request.request_id),
                     };
                     if deleted.is_ok() {
                         // A stop that could not be recorded leaves the runs to
@@ -2048,20 +2051,24 @@ impl Sidecar {
                 self.preview_build_reserve(&project_id, &chat_id, &hold_id)
             }
             "preview.buildRelease" => {
-                let params = require_exact_params(&request.params, &["holdId"]).map_err(invalid_params)?;
+                let params = require_exact_params(&request.params, &["holdId", "chatId"]).map_err(invalid_params)?;
                 let hold = param_string(params, "holdId").map_err(invalid_params)?.to_owned();
-                self.preview_build_release(&hold)
+                let chat = param_string(params, "chatId").map_err(invalid_params)?.to_owned();
+                self.preview_build_release(&hold, &chat)
             }
             "preview.buildHolds" => {
-                let params = require_exact_params(&request.params, &["holds", "leftoversSettled"]).map_err(invalid_params)?;
+                let params = require_exact_params(&request.params, &["holds", "pending", "leftoversSettled"]).map_err(invalid_params)?;
                 let settled = params.get("leftoversSettled").and_then(Value::as_bool)
                     .ok_or_else(|| invalid_params("leftoversSettled must be a boolean".into()))?;
-                let mut holds = std::collections::BTreeMap::new();
-                for entry in params.get("holds").and_then(Value::as_array).ok_or_else(|| invalid_params("holds must be a list".into()))? {
-                    let entry = require_exact_params(entry, &["holdId", "chatId"]).map_err(invalid_params)?;
-                    holds.insert(param_string(entry, "holdId").map_err(invalid_params)?.to_owned(), param_string(entry, "chatId").map_err(invalid_params)?.to_owned());
-                }
-                self.preview_build_sync(holds, settled)
+                let list = |name: &str| -> Result<std::collections::BTreeMap<String, String>, SidecarError> {
+                    let mut map = std::collections::BTreeMap::new();
+                    for entry in params.get(name).and_then(Value::as_array).ok_or_else(|| invalid_params(format!("{name} must be a list")))? {
+                        let entry = require_exact_params(entry, &["holdId", "chatId"]).map_err(invalid_params)?;
+                        map.insert(param_string(entry, "holdId").map_err(invalid_params)?.to_owned(), param_string(entry, "chatId").map_err(invalid_params)?.to_owned());
+                    }
+                    Ok(map)
+                };
+                self.preview_build_sync(list("holds")?, list("pending")?, settled)
             }
             "preview.readAsset" => {
                 let params = require_exact_params(

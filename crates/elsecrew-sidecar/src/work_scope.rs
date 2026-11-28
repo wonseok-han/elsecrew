@@ -198,8 +198,10 @@ impl Sidecar {
         let busy = serde_json::json!({"holdId": Value::Null, "refusal": "busy"});
         match self.preview_build_holds.mine.get(hold) {
             Some(chat) if chat == chat_id => return Ok(project::ProjectAction { result: held(hold), ..project::ProjectAction::default() }),
-            Some(_) => return Err(project::ProjectFailure::manifest("build hold name is taken")),
-            None if self.preview_build_holds.stale.contains_key(hold) => return Err(project::ProjectFailure::manifest("build hold name is taken")),
+            // A name another task holds (or an earlier run left): not this
+            // one's; a definite answer, never an error main would retry.
+            Some(_) => return Ok(project::ProjectAction { result: busy, ..project::ProjectAction::default() }),
+            None if self.preview_build_holds.stale.contains_key(hold) => return Ok(project::ProjectAction { result: busy, ..project::ProjectAction::default() }),
             None => {}
         }
         let busy_chats = self.busy_chats();
@@ -224,13 +226,15 @@ impl Sidecar {
     }
 
     /// Frees a hold only once that is written down (PR #25 review I1): an
-    /// unwritten release answers an error, and main sends it again.
-    pub(crate) fn preview_build_release(&mut self, hold: &str) -> Result<project::ProjectAction, project::ProjectFailure> {
-        if !preview_build_holds::valid_hold(hold) {
+    /// unwritten release answers an error, and main sends it again. Only
+    /// this task's hold of that name goes (PR #25 re-review B1): any other
+    /// answers `released: false`, a definite answer.
+    pub(crate) fn preview_build_release(&mut self, hold: &str, chat_id: &str) -> Result<project::ProjectAction, project::ProjectFailure> {
+        if !preview_build_holds::valid_hold(hold) || !preview_build_holds::valid_chat(chat_id) {
             return Err(project::ProjectFailure::manifest("build hold name is invalid"));
         }
         let mut next = self.preview_build_holds.clone();
-        let released = next.mine.remove(hold).is_some();
+        let released = next.mine.get(hold).is_some_and(|chat| chat == chat_id) && next.mine.remove(hold).is_some();
         if released {
             self.build_hold_file.save(&next)
                 .map_err(|_| project::ProjectFailure::manifest("build hold release could not be recorded"))?;
@@ -245,11 +249,21 @@ impl Sidecar {
     /// could not be read). Holds of an earlier app run and an unreadable
     /// record stop blocking only once main says every process an earlier
     /// build left is gone. Unwritten, nothing changes and an error answers.
-    pub(crate) fn preview_build_sync(&mut self, holds: std::collections::BTreeMap<String, String>, leftovers_settled: bool) -> Result<project::ProjectAction, project::ProjectFailure> {
-        if holds.len() > 64 || !holds.iter().all(|(hold, chat)| preview_build_holds::valid_hold(hold) && preview_build_holds::valid_chat(chat)) {
+    ///
+    /// `pending`: holds whose reserve main sent but has no answer for (PR #25
+    /// re-review B1). One already held here stays; one not held is not made,
+    /// so a reserve refused before or after this list never leaves a hold.
+    pub(crate) fn preview_build_sync(&mut self, holds: std::collections::BTreeMap<String, String>, pending: std::collections::BTreeMap<String, String>, leftovers_settled: bool) -> Result<project::ProjectAction, project::ProjectFailure> {
+        let valid = |map: &std::collections::BTreeMap<String, String>| map.len() <= 64
+            && map.iter().all(|(hold, chat)| preview_build_holds::valid_hold(hold) && preview_build_holds::valid_chat(chat));
+        if !valid(&holds) || !valid(&pending) {
             return Err(project::ProjectFailure::manifest("build hold list is invalid"));
         }
-        let mut next = preview_build_holds::Holds { mine: holds, ..self.preview_build_holds.clone() };
+        let mut mine = holds;
+        for (hold, chat) in pending {
+            if self.preview_build_holds.mine.get(&hold) == Some(&chat) { mine.insert(hold, chat); }
+        }
+        let mut next = preview_build_holds::Holds { mine, ..self.preview_build_holds.clone() };
         if leftovers_settled {
             next.stale.clear();
             next.unknown = false;
@@ -263,6 +277,21 @@ impl Sidecar {
             result: serde_json::json!({"held": self.preview_build_holds.mine.len(), "blocking": self.preview_build_holds.unconfirmed()}),
             ..project::ProjectAction::default()
         })
+    }
+
+    /// Why a task (or a whole project) cannot be deleted now: a build hold
+    /// touches it, or one this engine could not confirm (PR #25 re-review
+    /// B2). A hold whose task cannot be resolved counts for every project.
+    pub(crate) fn preview_build_deletion_refusal(&self, project_id: &str, chat: Option<&str>) -> Option<&'static str> {
+        if self.preview_build_holds.unknown {
+            return Some(preview_build_holds::BLOCKED_DETAIL);
+        }
+        let blocked = match chat {
+            Some(chat) => self.preview_build_blocks(chat),
+            None => self.preview_build_holds.chats().any(|held| self.chat_address(held).is_none_or(|address| address.project_id == project_id)),
+        };
+        blocked.then_some(if self.preview_build_holds.unconfirmed() { preview_build_holds::BLOCKED_DETAIL }
+            else { "a build of this task's workspace is running; stop it before deleting" })
     }
 
     /// A check or start of a task whose workspace a build holds: answered

@@ -1417,6 +1417,8 @@ export const ko = {
   "m5.previewBuild.status.refused": "지금은 실행할 수 없어요. 작업 상태를 확인한 뒤 다시 해 주세요.",
   "m5.previewBuild.status.changed": "확인한 뒤 내용이 바뀌어 실행하지 않았어요. 다시 눌러 바뀐 내용을 확인해 주세요.",
   "m5.previewBuild.status.cancelledStart": "확인하는 동안 멈춰서 실행하지 않았어요.",
+  "m5.previewBuild.unconfirmed": "이전에 앱이 끝날 때 돌던 빌드가 끝났는지 확인할 수 없어서 팀 작업·저장·합치기·삭제를 막고 있어요. 컴퓨터를 다시 시작했거나 그 프로그램이 끝난 것을 확인했다면 해제할 수 있어요.",
+  "m5.previewBuild.confirmLeftovers": "끝난 것을 확인했어요",
   "m5.previewBuild.status.leftovers": "끝나지 않은 프로그램이 남아 있어요. 앱을 다시 시작하면 정리돼요. 그 전까지 이 작업은 다시 빌드할 수 없어요.",
   "m5.history.none": "작업을 고르면 실행 기록이 여기에 보여요.",
   "m5.history.empty": "아직 일한 팀원이 없어요",
