@@ -1119,20 +1119,24 @@ mod tests {
         let started = Instant::now();
         let mut frames = 0;
         let mut refused = [false; LARGE_LINE_SLOTS];
-        while frames < 4 {
-            assert!(started.elapsed() < Duration::from_secs(5), "the third run did not proceed ({frames} frames)");
+        // Each condition is waited for on its own (no order between them):
+        // the stuck lines reached their slots one after the other, so their
+        // stall clocks differ, and the third run may finish on the first
+        // freed slot before the second stuck line is refused. The bound only
+        // catches a hang; it decides nothing.
+        while frames < 4 || refused != [true; LARGE_LINE_SLOTS] {
+            assert!(started.elapsed() < Duration::from_secs(30), "stuck {refused:?}, third run {frames} frames");
             for (index, io) in stuck.iter_mut().enumerate() {
                 if !refused[index] && io.poll_observed(&cancel, &mut || Ok(())).is_err() {
                     refused[index] = true;
                     assert!(io.large_line.is_none(), "a refused line returns its slot");
                 }
             }
-            if third.poll_observed(&cancel, &mut || Ok(())).unwrap().is_some() {
+            if frames < 4 && third.poll_observed(&cancel, &mut || Ok(())).unwrap().is_some() {
                 frames += 1;
             }
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert_eq!(refused, [true; LARGE_LINE_SLOTS], "both stuck lines were refused");
         assert!(!third.failed && third.large_line.is_none());
         assert_eq!(LARGE_LINES_HELD.load(Ordering::Acquire), 0);
     }

@@ -1439,3 +1439,40 @@ test("PR #25 re-review round 5: a leader on record with no start time whose numb
   await wait(5);
   assert.equal(gone.syncs.at(-1)!.leftoversSettled, true);
 });
+
+test("ADE stabilization A follow-up: members of a group whose owner cannot be told are never recorded as the job's, so the next start never ends them", async () => {
+  // Build A's leader is gone, its first look failed (no start time on
+  // record), and a process of that group number lives: whose it is cannot
+  // be told.
+  const table = new Map([[901, { ppid: 1, pgid: 900, started: "t901" }]]);
+  let saved: unknown = [{ leader: 900, processes: [] }];
+  const start = () => {
+    const r = runner({ saveRunning: (records) => { saved = records; } });
+    for (const [pid, entry] of table) r.table.set(pid, { ...entry });
+    r.setRecords(saved);
+    return r;
+  };
+  // The first start: nothing signalled, the record keeps the group by its
+  // number; looking again (and again) never puts its member on record.
+  const first = start();
+  first.manager.recoverLeftovers();
+  await wait(5);
+  for (let look = 0; look < 2; look++) { void first.manager.engineReady(); await wait(5); }
+  assert.deepEqual(first.killed, []);
+  assert.equal(first.syncs.at(-1)!.leftoversSettled, false);
+  assert.deepEqual(saved, [{ leader: 900, processes: [] }], "the member is not the job's on record");
+  // The app starts again: still nothing signalled, still protected.
+  const second = start();
+  second.manager.recoverLeftovers();
+  await wait(5);
+  void second.manager.engineReady();
+  await wait(5);
+  assert.deepEqual(second.killed, [], "the second start ends nothing it cannot tell is the job's");
+  assert.ok(second.table.has(901));
+  assert.deepEqual([second.syncs.at(-1)!.leftoversSettled, second.syncs.at(-1)!.leftoversSuspected], [false, true]);
+  // The group goes: settled.
+  second.table.clear();
+  void second.manager.engineReady();
+  await wait(5);
+  assert.equal(second.syncs.at(-1)!.leftoversSettled, true);
+});

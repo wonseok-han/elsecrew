@@ -499,7 +499,11 @@ export class PreviewBuildManagerV1 {
     try { table = this.#options.processes(); } catch { return true; }
     this.#orphans = this.#orphans.map(record => {
       const all = new Map(record.processes.map(entry => [entry.pid, entry.started]));
-      for (const member of this.#groupMembers(table, record.leader, record.leaderStarted ?? null)) all.set(member.pid, member.started);
+      // A group whose owner cannot be told keeps the record by its number
+      // alone: its members are never put on record as this job's, where a
+      // later start would end them (ADE stabilization A follow-up).
+      const members = this.#unidentified(table, record) ? [] : this.#groupMembers(table, record.leader, record.leaderStarted ?? null);
+      for (const member of members) all.set(member.pid, member.started);
       return { ...record, processes: [...all].filter(([pid, started]) => this.#options.isAlive(pid, started)).map(([pid, started]) => ({ pid, started })) };
     }).filter(record => record.processes.length || this.#unidentified(table, record));
     this.#saveRunning();
