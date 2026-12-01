@@ -1,0 +1,186 @@
+//! Seed for the read-latency bench (`scripts/m5-read-latency-bench.mjs`).
+//!
+//! Writes a synthetic engine data folder whose ledger has about the size of
+//! the development app's (PR #25 measurement: 8,666 events, 46 MB payload):
+//! one Git project, padding tasks whose records are upserted again and again,
+//! and ready tasks for the bench (per round one warm run and four starts). No account,
+//! provider or user data: the fake agent runs them. Maintenance (lifetime
+//! records, compaction) is driven to rest before the folder is closed cleanly,
+//! so a measurement does not pay a one-time catch-up.
+//!
+//! Run by the bench script, not by the ordinary test run:
+//!   ELSECREW_READ_LATENCY_SEED=<empty dir> cargo test --release -p elsecrew-sidecar \
+//!     --lib read_latency_seed -- --ignored --exact read_latency_seed::write_read_latency_seed
+use super::*;
+use serde_json::json;
+use crate::agent_runtime::{AgentRuntime, FakeScenario};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Each bench round uses one warm task and four start tasks.
+const TASKS_PER_ROUND: usize = 5;
+
+fn env_number(name: &str, default: usize) -> usize {
+    std::env::var(name).ok().and_then(|value| value.parse().ok()).unwrap_or(default)
+}
+
+fn git_repository(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("README.md"), "# Read latency bench\n\nA tiny synthetic project.\n").unwrap();
+    for args in [
+        vec!["init", "-q", "--template="],
+        vec!["add", "."],
+        vec!["-c", "core.hooksPath=/dev/null", "-c", "user.name=Bench", "-c", "user.email=bench@example.invalid", "commit", "-qm", "start"],
+    ] {
+        let status = Command::new("/usr/bin/git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+}
+
+fn task(sidecar: &mut Sidecar, project_id: &str, goal: &str, label: &str) -> Value {
+    let snapshot = sidecar
+        .g5
+        .prepare_chat_workspace_with_baseline(&mut sidecar.storage, &mut sidecar.projects, project_id, &format!("req_seed_snapshot_{label}"), true)
+        .unwrap()
+        .result;
+    let manifest = &snapshot["manifest"];
+    sidecar
+        .g5
+        .create_chat(
+            &mut sidecar.storage,
+            &sidecar.projects,
+            snapshot["preparationId"].as_str().unwrap(),
+            project_id,
+            manifest["worktreeId"].as_str().unwrap(),
+            manifest["workspaceIdentity"].as_str().unwrap(),
+            goal,
+            2,
+            &format!("req_seed_chat_{label}"),
+        )
+        .unwrap()
+        .result
+}
+
+/// A Git project opened with every role on the fake agent (Claude Code).
+fn bench_project(sidecar: &mut Sidecar, dir: &Path, label: &str) -> String {
+    git_repository(dir);
+    let project = sidecar.projects.open_project(&mut sidecar.storage, dir.to_str().unwrap(), &format!("req_seed_open_{label}")).unwrap().result;
+    let project_id = project["projectId"].as_str().unwrap().to_owned();
+    sidecar.g5.default_role_settings(&mut sidecar.storage, &sidecar.projects, &project_id, &format!("req_seed_defaults_{label}")).unwrap();
+    let roles: Vec<_> = ["coordinator", "planning", "design", "coding", "review"]
+        .iter()
+        .map(|role| json!({"roleId":role,"runtime":"claude-code","modelSelector":"claude-opus-5","reasoningEffort":null,"permission":if *role=="coding"{"workspaceWrite"}else{"readOnly"}}))
+        .collect();
+    sidecar.g5.update_role_settings(&mut sidecar.storage, &project_id, 1, json!(roles), None, &format!("req_seed_roles_{label}")).unwrap();
+    project_id
+}
+
+fn ledger_size(storage: &Storage) -> (u64, u64) {
+    storage
+        .connection_for_test()
+        .query_row("SELECT count(*), coalesce(sum(length(canonical_json_payload)),0) FROM events;", [], |row| {
+            Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64))
+        })
+        .unwrap()
+}
+
+#[test]
+#[ignore = "writes the read-latency bench seed; run by scripts/m5-read-latency-bench.mjs"]
+fn write_read_latency_seed() {
+    let root = PathBuf::from(std::env::var_os("ELSECREW_READ_LATENCY_SEED").expect("ELSECREW_READ_LATENCY_SEED names an empty folder"));
+    let target_events = env_number("ELSECREW_READ_LATENCY_EVENTS", 8_666) as u64;
+    let target_bytes = env_number("ELSECREW_READ_LATENCY_BYTES", 46_000_000) as u64;
+    let padding_tasks = env_number("ELSECREW_READ_LATENCY_PADDING_TASKS", 40);
+    let rounds = env_number("ELSECREW_READ_LATENCY_ROUNDS", 12);
+    assert!(std::fs::read_dir(&root).map(|mut entries| entries.next().is_none()).unwrap_or(true), "the seed folder must be empty");
+    let engine = root.join("engine");
+    std::fs::create_dir_all(&engine).unwrap();
+
+    let runtime = AgentRuntime::fake(crate::chat::test_binary::test_sidecar_binary(), FakeScenario::PacedLongStreamReadOnly);
+    let ready = SidecarSession::new("read_latency_seed".into(), AgentRuntime::blocked()).ready.clone();
+    let mut sidecar = Sidecar::initialize(engine.join(SQLITE_FILE_V1), ready, runtime, &AtomicBool::new(false)).unwrap();
+    // New task folders stay inside the seed whichever build opens it later.
+    let workspaces = root.join("workspaces");
+    std::fs::create_dir_all(&workspaces).unwrap();
+    sidecar.projects.set_workspace_folder(&sidecar.storage, Some(workspaces.to_str().unwrap())).unwrap();
+    sidecar.projects.set_provider_connection("claude-code", true).unwrap();
+    // Warm run plus four starts of one provider (the fake agent is Claude Code).
+    sidecar.projects.set_run_limit("claude-code", 6).unwrap();
+    // A project's record lists every task folder prepared for it and each
+    // new task writes it again, so one project per bench round keeps that
+    // growth from outweighing the padding.
+    let project_id = bench_project(&mut sidecar, &root.join("project"), "padding");
+
+    // Padding: tasks with a long goal, each record upserted again until the
+    // ledger reaches the target count and size.
+    let (base_events, base_bytes) = ledger_size(&sidecar.storage);
+    let per_event = target_bytes.saturating_sub(base_bytes) / target_events.saturating_sub(base_events).max(1);
+    let mut padding = Vec::new();
+    for index in 0..padding_tasks {
+        // The chat record holds the goal twice (record, last message) plus
+        // about 2.9 KB of fields; the bench tasks made after it
+        // take events with small payloads, hence 2.3 KB here (measured).
+        let goal_bytes = (per_event.saturating_sub(2_300) / 2).clamp(64, 16 * 1024 - 64) as usize;
+        let mut goal = format!("Padding task {index}: ");
+        while goal.len() < goal_bytes {
+            goal.push_str("keep the synthetic ledger as large as the development app's. ");
+        }
+        goal.truncate(goal_bytes);
+        let chat = task(&mut sidecar, &project_id, &goal, &format!("pad_{index}"));
+        padding.push(chat["chatId"].as_str().unwrap().to_owned());
+    }
+
+    let mut bench = Vec::new();
+    for round in 0..rounds {
+        let project = bench_project(&mut sidecar, &root.join("bench-projects").join(format!("round-{round}")), &format!("round_{round}"));
+        for index in 0..TASKS_PER_ROUND {
+            let goal = if index == 0 { "Warm run: write a long answer slowly." } else { "Reply with the single word OK." };
+            bench.push(task(&mut sidecar, &project, goal, &format!("bench_{round}_{index}")));
+        }
+    }
+
+    let (events, _) = ledger_size(&sidecar.storage);
+    let remaining = target_events.saturating_sub(events);
+    for (index, chat_id) in padding.iter().enumerate() {
+        let share = remaining / padding.len() as u64 + u64::from((index as u64) < remaining % padding.len() as u64);
+        sidecar.storage.pad_ledger_for_test("chat", chat_id, share as usize).unwrap();
+    }
+
+    // Maintenance to rest: lifetime records and compaction of what it may compact.
+    let started = std::time::Instant::now();
+    let mut ticks = 0u64;
+    loop {
+        let result = sidecar.maintenance_scheduler.tick(&mut sidecar.storage).unwrap();
+        ticks += 1;
+        if result == storage_lifetime::scheduler::MaintenanceTickResult::NoWork && sidecar.maintenance_scheduler.is_dormant() {
+            break;
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(1_800), "maintenance did not come to rest");
+    }
+    let (events, bytes) = ledger_size(&sidecar.storage);
+    sidecar.storage.checkpoint().unwrap();
+    sidecar.storage.mark_app_instance_clean(&sidecar.ready.sidecar_instance_id).unwrap();
+    drop(sidecar);
+
+    let tasks: Vec<Value> = bench
+        .iter()
+        .map(|chat| json!({"chatId":chat["chatId"],"projectId":chat["projectId"],"worktreeId":chat["worktreeId"],"workspaceIdentity":chat["workspaceIdentity"]}))
+        .collect();
+    let seed = json!({
+        "schema": 1,
+        "projectId": project_id,
+        "tasks": tasks,
+        "ledger": {"events": events, "payloadBytes": bytes},
+        "maintenance": {"ticks": ticks, "ms": started.elapsed().as_millis() as u64},
+        "paddingTasks": padding.len(),
+        "rounds": rounds,
+    });
+    std::fs::write(root.join("seed.json"), serde_json::to_vec_pretty(&seed).unwrap()).unwrap();
+    println!("{seed}");
+}

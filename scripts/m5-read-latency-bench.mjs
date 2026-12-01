@@ -1,0 +1,301 @@
+#!/usr/bin/env node
+// Read latency while runs start, on a synthetic engine data folder (ADE read
+// latency work, 2026-12-01). Reproduces the load of the real-account
+// measurement (`m5-latency-run.mjs --starting`, PR #25) without accounts,
+// providers or user data: one warm run of the fake agent, four starts at once
+// beside it, and the screen's three light reads (file read, approval list,
+// getChat) sent every second without waiting (open loop).
+//
+// The engine runs as its own process over stdio, as the app runs it; the
+// Electron layer is not in the loop (it adds milliseconds, the waits measured
+// here are the engine's loop). The data folder is a seed whose ledger has the
+// development app's size (8,666 events, 46 MB payload by default), written by
+// the Rust seed test `read_latency_seed::write_read_latency_seed`.
+//
+//   node scripts/m5-read-latency-bench.mjs --make-seed <dir>
+//   node scripts/m5-read-latency-bench.mjs --seed <dir> --engine <elsecrew-sidecar> --out <result.json> [--label <name>] [--tick-ms 1000]
+//
+// The engine must accept `--stdio-agent-fixture paced-long-stream-read-only`: a debug
+// build, or a release build with `--features qa-output-fixtures`. Each run
+// restores the seed from its pristine copy (`<dir>.pristine`) at the same
+// path (the ledger holds absolute folder paths), so every run starts alike.
+// Only the engine this script starts is ever stopped (by its own PID).
+import { spawn, execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+const args = process.argv.slice(2);
+const option = name => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
+const require = createRequire(import.meta.url);
+const { createSampler } = require("./m5-latency-sampler.cjs");
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const TICK_MS = Number(option("--tick-ms") ?? 1000);
+const WARM_TICKS = 12;
+const STARTS = 4;
+const RUNNING_TICKS = 20;
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+
+export const percentile = (values, p) => {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)];
+};
+const summary = values => ({ n: values.length, p50: percentile(values, 50), p95: percentile(values, 95), max: values.length ? Math.max(...values) : null });
+
+function makeSeed(dir) {
+  dir = path.resolve(dir);
+  if (fs.existsSync(dir) && fs.readdirSync(dir).length) throw new Error(`${dir} must be empty`);
+  fs.mkdirSync(dir, { recursive: true });
+  execFileSync("cargo", ["test", "--release", "-p", "elsecrew-sidecar", "--lib", "read_latency_seed", "--", "--ignored", "--exact", "read_latency_seed::write_read_latency_seed", "--nocapture"], {
+    cwd: repoRoot, stdio: "inherit",
+    env: { ...process.env, ELSECREW_READ_LATENCY_SEED: dir, CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS || "4", RUST_TEST_THREADS: "1" },
+  });
+  fs.rmSync(`${dir}.pristine`, { recursive: true, force: true });
+  execFileSync("/usr/bin/ditto", [dir, `${dir}.pristine`]);
+  console.log(JSON.stringify({ seed: dir, ...JSON.parse(fs.readFileSync(path.join(dir, "seed.json"), "utf8")).ledger }));
+}
+
+function restoreSeed(dir) {
+  const pristine = `${dir}.pristine`;
+  if (!fs.existsSync(pristine)) throw new Error(`no pristine seed at ${pristine} (run --make-seed first)`);
+  fs.rmSync(dir, { recursive: true, force: true });
+  execFileSync("/usr/bin/ditto", [pristine, dir]);
+}
+
+class Engine {
+  constructor(binary, cwd, env) {
+    this.child = spawn(binary, ["--stdio-agent-fixture", "paced-long-stream-read-only"], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+    this.pending = new Map();
+    this.events = [];
+    this.stderr = "";
+    this.next = 0;
+    this.exited = new Promise(resolve => this.child.once("exit", (code, signal) => resolve({ code, signal })));
+    let buffer = "";
+    this.ready = new Promise((resolve, reject) => {
+      this.child.once("error", reject);
+      this.child.stdout.on("data", chunk => {
+        buffer += chunk;
+        for (let end; (end = buffer.indexOf("\n")) >= 0;) {
+          const line = buffer.slice(0, end); buffer = buffer.slice(end + 1);
+          const message = JSON.parse(line);
+          if (message.kind === "event") {
+            if (message.event === "system.ready") { this.instance = message.sidecarInstanceId; resolve(); }
+            this.events.push({ at: Date.now(), event: message.event, runId: message.runId ?? null, state: message.payload?.run?.state ?? null });
+          } else if (message.kind === "response") {
+            const waiter = this.pending.get(message.requestId);
+            if (waiter) { this.pending.delete(message.requestId); waiter(message); }
+          }
+        }
+      });
+    });
+    this.child.stderr.on("data", chunk => { this.stderr = (this.stderr + chunk).slice(-20_000); });
+  }
+  request(method, params) {
+    const requestId = `bench_${++this.next}`;
+    const envelope = { protocolVersion: 1, kind: "request", sidecarInstanceId: this.instance, requestId, method, params };
+    const answered = new Promise(resolve => this.pending.set(requestId, resolve));
+    this.child.stdin.write(`${JSON.stringify(envelope)}\n`);
+    return answered;
+  }
+  async call(method, params) {
+    const response = await this.request(method, params);
+    if (!response.ok) throw new Error(`${method}: ${response.error?.code} ${response.error?.detail ?? ""}`);
+    return response.result;
+  }
+}
+
+async function waitFor(check, label, ms) {
+  const end = Date.now() + ms;
+  for (;;) {
+    if (await check()) return;
+    if (Date.now() > end) throw new Error(`timeout: ${label}`);
+    await sleep(200);
+  }
+}
+
+async function bench({ seed, binary, out, label }) {
+  seed = path.resolve(seed);
+  restoreSeed(seed);
+  const plan = JSON.parse(fs.readFileSync(path.join(seed, "seed.json"), "utf8"));
+  const timingLog = path.join(path.dirname(path.resolve(out)), `${path.basename(out, ".json")}-timing.jsonl`);
+  fs.rmSync(timingLog, { force: true });
+  const home = path.join(seed, "home");
+  fs.mkdirSync(home, { recursive: true });
+  const env = { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: home, TMPDIR: os.tmpdir(), ELSECREW_SIDECAR_TIMING_LOG: timingLog };
+  const engine = new Engine(path.resolve(binary), path.join(seed, "engine"), env);
+  const report = { label, engine: path.resolve(binary), seed: plan.ledger, startedAt: new Date().toISOString(), pid: engine.child.pid, rounds: [], measurements: [] };
+  try {
+    await engine.ready;
+    const admittedFrom = Date.now();
+    await waitFor(async () => {
+      const status = await engine.call("system.status", {});
+      return status.storageAdmission ? status.storageAdmission.state === "ready" : status.state === "ready";
+    }, "storage admission", 600_000);
+    report.admissionMs = Date.now() - admittedFrom;
+
+    const capability = async chatId => (await engine.call("agent.getCapabilities", { runtime: "claude-code", refresh: true, chatId, roleId: "coordinator" })).fingerprint;
+    // As the screen starts a run: the task, a fresh capability check, the start.
+    const startRun = async task => {
+      const detail = await engine.call("chat.get", { chatId: task.chatId, afterEventSequence: 0, cursor: null, limit: 50 });
+      const fingerprint = await capability(task.chatId);
+      const sentAt = Date.now();
+      const response = await engine.request("run.startAgent", { chatId: task.chatId, roleId: "coordinator", inputMessageIds: [detail.messages[0].messageId], expectedCapabilityFingerprint: fingerprint });
+      return { response, sentAt, answeredAt: Date.now() };
+    };
+    const runOf = async (chatId, runId) => {
+      const detail = await engine.call("chat.get", { chatId, afterEventSequence: 0, cursor: null, limit: 1 });
+      return (detail.agentRuns ?? []).find(run => runId ? run.runId === runId : true) ?? null;
+    };
+
+    for (let round = 0; round < plan.rounds; round++) {
+      const tasks = plan.tasks.slice(round * 5, round * 5 + 5);
+      const [warmTask, ...starters] = tasks;
+      const { response: warm } = await startRun(warmTask);
+      if (!warm.ok) throw new Error(`warm start: ${JSON.stringify(warm.error)}`);
+      const identity = Object.fromEntries(["chatId", "taskId", "projectId", "worktreeId", "workspaceIdentity", "runId"].map(key => [key, warm.result[key]]));
+      await waitFor(async () => (await runOf(identity.chatId, identity.runId))?.state === "running", "warm running", 60_000);
+      let pendingStarts = 0;
+      const sampler = createSampler({
+        now: () => Date.now(), setTimeout, clearTimeout, startsPending: () => pendingStarts > 0, tickMs: TICK_MS,
+        reads: {
+          getChat: () => engine.call("chat.get", { chatId: identity.chatId, afterEventSequence: 0, cursor: null, limit: 50 }),
+          "approval:list": () => engine.call("run.approval", { action: "list", identity }),
+          "file:read": () => engine.call("workspace.file.read", { chatId: identity.chatId, projectId: identity.projectId, worktreeId: identity.worktreeId, workspaceIdentity: identity.workspaceIdentity, path: "README.md" }),
+        },
+      });
+      const record = { round, warmRunId: identity.runId };
+      report.rounds.push(record);
+
+      // One timer for the whole round (the screen keeps its pace whatever
+      // the engine does), so where the start window falls between two reads
+      // differs from round to round. Reads are sorted afterwards by time:
+      // "warm" answered before the first start step was sent, "starting"
+      // waited while a start request was in the engine (sent before the last
+      // start answered, answered after the first start request was sent),
+      // "running" sent after every start answered, while the runs work.
+      record.warmFrom = Date.now();
+      sampler.begin("round");
+      await waitFor(() => (sampler.ticks.round ?? 0) >= WARM_TICKS, "warm ticks", 60_000);
+      record.warmHeld = (await runOf(identity.chatId, identity.runId))?.state === "running";
+      // Where the starts fall between two reads: the same spread for every
+      // engine (fixed sequence), so a start window shorter than the tick is
+      // not always missed by the reads (or always hit).
+      record.offsetMs = (round * 7_919 + 409) % TICK_MS;
+      await sleep(record.offsetMs);
+
+      record.startFrom = Date.now();
+      pendingStarts = STARTS;
+      const results = await Promise.all(starters.map(task => startRun(task).then(({ response, sentAt, answeredAt }) => {
+        pendingStarts--;
+        return { chatId: task.chatId, ok: response.ok, error: response.error?.code ?? null, runId: response.result?.runId ?? null, sentAt, at: answeredAt };
+      })));
+      record.startTo = Date.now();
+      record.windowFrom = Math.min(...results.map(r => r.sentAt));
+      record.windowTo = Math.max(...results.map(r => r.at));
+      record.starts = results;
+      const ticksAtStartEnd = sampler.ticks.round;
+      const runIds = [identity.runId, ...results.map(r => r.runId).filter(Boolean)];
+      const chats = [identity.chatId, ...results.map(r => r.chatId)];
+      const live = async () => (await Promise.all(chats.map((chatId, i) => runOf(chatId, runIds[i])))).filter(run => run && ["preparing", "running", "cancelling"].includes(run.state)).length;
+      record.runningFrom = Date.now();
+      await waitFor(async () => sampler.ticks.round - ticksAtStartEnd >= RUNNING_TICKS || (await live()) === 0, "running ticks", 180_000);
+      sampler.end();
+      await waitFor(() => sampler.outstanding === 0, "round reads", 300_000);
+      record.runningTo = Date.now();
+      record.warmStillRunning = (await runOf(identity.chatId, identity.runId))?.state === "running";
+      for (const m of sampler.measurements) {
+        const condition = m.t1 < record.startFrom ? "warm"
+          : m.t0 <= record.windowTo && m.t1 >= record.windowFrom ? "starting"
+          : m.t0 > record.windowTo ? "running" : "between";
+        report.measurements.push({ round, ...m, condition, loaded: condition === "warm" ? record.warmHeld : condition !== "between" });
+      }
+      // Let every run of this round end before the next round.
+      await waitFor(async () => (await live()) === 0, "runs end", 300_000);
+      record.endedAt = Date.now();
+    }
+
+    await waitFor(async () => (await engine.call("app.prepareQuit", {})).safeToQuit === true, "safe to quit", 120_000);
+    engine.child.stdin.end();
+    const exit = await Promise.race([engine.exited, sleep(60_000).then(() => null)]);
+    if (!exit) { process.kill(engine.child.pid, "SIGKILL"); report.exit = "killed own engine after 60 s"; } else report.exit = exit;
+    report.status = "DONE";
+  } catch (error) {
+    report.status = "FAIL";
+    report.error = String(error.stack || error);
+    report.stderr = engine.stderr;
+    if (engine.child.exitCode === null) { process.kill(engine.child.pid, "SIGKILL"); await engine.exited; }
+  }
+  report.timing = await readTiming(timingLog, report);
+  report.summary = summarize(report);
+  fs.writeFileSync(out, JSON.stringify(report, null, 2));
+  console.log(JSON.stringify({ label, status: report.status, error: report.error?.slice(0, 300), summary: report.summary }, null, 2));
+  return report;
+}
+
+async function readTiming(file, report) {
+  await sleep(300);
+  const lines = fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
+  const windows = report.rounds.map(r => [r.windowFrom, r.windowTo]);
+  const inStart = at => windows.some(([from, to]) => at >= from && at <= to + 50);
+  const phases = {};
+  for (const line of lines.filter(l => l.kind === "phase")) {
+    const key = line.phase;
+    (phases[key] ??= { all: [], starting: [] }).all.push(line.ms);
+    if (inStart(line.at)) phases[key].starting.push(line.ms);
+  }
+  const requests = {};
+  for (const line of lines.filter(l => l.kind === "request")) {
+    (requests[line.method] ??= []).push(line.handleMs);
+  }
+  return {
+    phases: Object.fromEntries(Object.entries(phases).map(([key, v]) => [key, { count: v.all.length, totalMs: Math.round(v.all.reduce((a, b) => a + b, 0)), max: Math.max(...v.all), startingCount: v.starting.length, startingTotalMs: Math.round(v.starting.reduce((a, b) => a + b, 0)), startingMax: v.starting.length ? Math.max(...v.starting) : 0 }])),
+    requestHandleMs: Object.fromEntries(Object.entries(requests).map(([key, v]) => [key, summary(v)])),
+    dropped: lines.at(-1)?.dropped ?? 0,
+  };
+}
+
+function summarize(report) {
+  const out = {};
+  for (const condition of ["warm", "starting", "running"]) {
+    for (const label of ["file:read", "approval:list", "getChat"]) {
+      const own = report.measurements.filter(m => m.condition === condition && m.label === label && m.loaded);
+      out[`${condition} ${label}`] = { ...summary(own.map(m => m.totalMs)), failed: own.filter(m => !m.ok).length };
+    }
+  }
+  const starts = report.rounds.flatMap(r => r.starts ?? []);
+  out.starts = {
+    accepted: starts.filter(s => s.ok).length, of: starts.length,
+    // From the first start request sent to the last answered: the longest a
+    // read sent among them can wait behind them.
+    window: summary(report.rounds.map(r => r.windowTo - r.windowFrom)),
+    handle: summary(starts.map(s => s.at - s.sentAt)),
+  };
+  out.warmHeld = report.rounds.every(r => r.warmHeld && r.warmStillRunning);
+  const loop = report.timing?.phases ?? {};
+  out.loop = {
+    startingWindowMs: report.rounds.reduce((a, r) => a + (r.windowTo - r.windowFrom), 0),
+    startingBusyMs: Object.entries(loop).filter(([k]) => ["request", "runtime", "watch", "maintenance"].includes(k)).reduce((a, [, v]) => a + v.startingTotalMs, 0),
+    longestHoldMs: Math.max(0, ...["request", "runtime", "maintenance"].map(k => loop[k]?.max ?? 0)),
+    ledgerReplay: loop["ledger.replay"] ?? null,
+    ledgerLoad: loop["ledger.load"] ?? null,
+  };
+  return out;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const seedTarget = option("--make-seed");
+  if (seedTarget) makeSeed(seedTarget);
+  else {
+    const seed = option("--seed"), binary = option("--engine"), out = option("--out");
+    if (!seed || !binary || !out) {
+      console.error("usage: --make-seed <dir> | --seed <dir> --engine <binary> --out <file> [--label <name>]");
+      process.exit(2);
+    }
+    const report = await bench({ seed, binary, out, label: option("--label") ?? path.basename(out, ".json") });
+    process.exit(report.status === "DONE" ? 0 : 1);
+  }
+}

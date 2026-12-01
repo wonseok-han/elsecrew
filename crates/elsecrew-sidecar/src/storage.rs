@@ -54,6 +54,9 @@ pub(crate) mod agent_output;
 // Selected chat content erasure (docs/proposals/m5-chat-erasure.md).
 pub(crate) mod chat_erasure;
 pub(crate) mod shutdown_seal;
+// Appends that look up what they need instead of replaying every event.
+pub(crate) mod ledger_append;
+use ledger_append::LedgerAppend;
 
 const MIGRATION_V1: &str = include_str!("../../../tests/fixtures/m5/storage-v1/migration.sql");
 const MIGRATION_V2: &str =
@@ -709,8 +712,9 @@ impl Storage {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sqlite_error)?;
         verify_append_runtime_state(&transaction)?;
-        let mut existing_events = load_events(&transaction)?;
-        match classify_storage_operation(&transaction, &existing_events, event)? {
+        // The IMMEDIATE transaction excludes another writer for the lookups.
+        let mut ledger = LedgerAppend::new(&transaction)?;
+        match ledger.classify(event)? {
             OperationDecisionV1::DuplicateNoOp => {
                 transaction.commit().map_err(sqlite_error)?;
                 return Ok(AppendOutcome::DuplicateNoOp);
@@ -722,18 +726,16 @@ impl Storage {
             OperationDecisionV1::Append => {}
         }
 
-        insert_event(&transaction, event)?;
-        if failure == Some(AppendFailurePoint::AfterEventInsertBeforeProjection) {
-            return Err(SidecarError::new(
-                "injectedFailure",
-                "failure injected after event insert before projection update",
-            ));
-        }
-        // The IMMEDIATE transaction excludes another writer. Reuse the exact
-        // ordered ledger read for classification, as the atomic batch path does.
-        existing_events.push(event.clone());
-        let projection = replay_storage_ledger(&transaction, &existing_events)?;
-        write_projection(&transaction, event, &projection)?;
+        ledger.append_then(event, || {
+            if failure == Some(AppendFailurePoint::AfterEventInsertBeforeProjection) {
+                return Err(SidecarError::new(
+                    "injectedFailure",
+                    "failure injected after event insert before projection update",
+                ));
+            }
+            Ok(())
+        })?;
+        ledger.write(event)?;
         transaction.commit().map_err(sqlite_error)?;
         self.note_maintenance_invalidation();
         Ok(AppendOutcome::Committed)
@@ -1177,8 +1179,8 @@ impl Storage {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sqlite_error)?;
         verify_append_runtime_state(&transaction)?;
-        let current = load_projection_memo(&transaction, &self.projection_memo, None)?;
-        if current.chats.get(chat_id) != Some(expected) {
+        let mut ledger = LedgerAppend::new(&transaction)?;
+        if ledger.record("chat", chat_id)?.as_ref() != Some(expected) {
             return Ok(false);
         }
         let sequence = required_u64(expected, "last_event_sequence")?
@@ -1198,16 +1200,11 @@ impl Storage {
                 .map_err(storage_contract_error)?,
             timestamp: now_utc(),
         };
-        let mut existing = load_events(&transaction)?;
-        if classify_storage_operation(&transaction, &existing, &event)?
-            != OperationDecisionV1::Append
-        {
+        if ledger.classify(&event)? != OperationDecisionV1::Append {
             return Ok(false);
         }
-        insert_event(&transaction, &event)?;
-        existing.push(event.clone());
-        let projection = replay_storage_ledger(&transaction, &existing)?;
-        write_projection(&transaction, &event, &projection)?;
+        ledger.append(&event)?;
+        ledger.write(&event)?;
         transaction.commit().map_err(sqlite_error)?;
         self.note_maintenance_invalidation();
         Ok(true)
@@ -1278,16 +1275,13 @@ impl Storage {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sqlite_error)?;
         verify_append_runtime_state(&transaction)?;
-        let mut events = load_events(&transaction)?;
-        let mut projection = replay_storage_ledger(&transaction, &events)?;
+        let mut ledger = LedgerAppend::new(&transaction)?;
         for (kind, id, sequence) in expected {
             let record = match *kind {
-                "project" => projection.projects.get(*id),
-                "lock" => projection.locks.get(*id),
-                "chat" => projection.chats.get(*id),
+                "project" | "lock" | "chat" => ledger.record(kind, id)?,
                 _ => return Err(SidecarError::new("aggregateUnsupported", "unsupported guarded aggregate")),
             };
-            if record.and_then(|value| value.get("last_event_sequence")).and_then(Value::as_u64) != Some(*sequence) {
+            if record.as_ref().and_then(|value| value.get("last_event_sequence")).and_then(Value::as_u64) != Some(*sequence) {
                 return Err(SidecarError::new("operationConflict", "snapshot preparation changed before atomic update"));
             }
         }
@@ -1297,10 +1291,7 @@ impl Storage {
         for mut upsert in upserts {
             upsert.payload.remove("last_event_sequence");
             let current = match upsert.aggregate_type {
-                "project" => projection.projects.get(&upsert.aggregate_id),
-                "chat" => projection.chats.get(&upsert.aggregate_id),
-                "run" => projection.runs.get(&upsert.aggregate_id),
-                "lock" => projection.locks.get(&upsert.aggregate_id),
+                "project" | "chat" | "run" | "lock" => ledger.record(upsert.aggregate_type, &upsert.aggregate_id)?,
                 _ => {
                     return Err(SidecarError::new(
                         "aggregateUnsupported",
@@ -1309,6 +1300,7 @@ impl Storage {
                 }
             };
             let sequence = current
+                .as_ref()
                 .map(|record| required_u64(record, "last_event_sequence"))
                 .transpose()?
                 .unwrap_or(0)
@@ -1327,11 +1319,9 @@ impl Storage {
                     .map_err(storage_contract_error)?,
                 timestamp: now_utc(),
             };
-            match classify_storage_operation(&transaction, &events, &event)? {
+            match ledger.classify(&event)? {
                 OperationDecisionV1::Append => {
-                    insert_event(&transaction, &event)?;
-                    events.push(event.clone());
-                    projection = replay_storage_ledger(&transaction, &events)?;
+                    ledger.append(&event)?;
                     appended.push(event);
                     outcomes.push(AppendOutcome::Committed);
                 }
@@ -1345,7 +1335,7 @@ impl Storage {
             }
         }
         for event in &appended {
-            write_projection(&transaction, event, &projection)?;
+            ledger.write(event)?;
         }
         if let Some(output) = &output {
             if appended.len() != 1 { return Err(SidecarError::new("operationConflict", "final output requires a new context record")); }
@@ -1385,9 +1375,9 @@ impl Storage {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sqlite_error)?;
         verify_append_runtime_state(&transaction)?;
-        let mut events = load_events(&transaction)?;
-        let projection = replay_storage_ledger(&transaction, &events)?;
-        let Some(project) = projection.projects.get(&input.project_id) else {
+        let mut ledger = LedgerAppend::new(&transaction)?;
+        let project = ledger.record("project", &input.project_id)?;
+        let Some(project) = project.as_ref() else {
             transaction.rollback().map_err(sqlite_error)?;
             return Ok(ChatBindOutcome::PreparationUnknown);
         };
@@ -1433,7 +1423,9 @@ impl Storage {
             transaction.rollback().map_err(sqlite_error)?;
             return Ok(ChatBindOutcome::PreparationMismatch);
         }
-        if projection.chats.iter().any(|(chat_id, chat)| {
+        // Every chat: the stored rows (equal to the replay, see `ledger_append`).
+        let chats = load_projection_memo(&transaction, &self.projection_memo, Some(("chat", None)))?.chats;
+        if chats.iter().any(|(chat_id, chat)| {
             chat_id == &input.chat_id
                 || chat.get("chat_id").and_then(Value::as_str) == Some(input.chat_id.as_str())
                 || chat.get("worktree_id").and_then(Value::as_str)
@@ -1487,11 +1479,11 @@ impl Storage {
         for (index, mut upsert) in upserts.into_iter().enumerate() {
             upsert.payload.remove("last_event_sequence");
             let current = match upsert.aggregate_type {
-                "project" => projection.projects.get(&upsert.aggregate_id),
-                "chat" => projection.chats.get(&upsert.aggregate_id),
+                "project" | "chat" => ledger.record(upsert.aggregate_type, &upsert.aggregate_id)?,
                 _ => unreachable!("fixed chat binding aggregates"),
             };
             let sequence = current
+                .as_ref()
                 .map(|record| required_u64(record, "last_event_sequence"))
                 .transpose()?
                 .unwrap_or(0)
@@ -1510,10 +1502,9 @@ impl Storage {
                     .map_err(storage_contract_error)?,
                 timestamp: now_utc(),
             };
-            match classify_storage_operation(&transaction, &events, &event)? {
+            match ledger.classify(&event)? {
                 OperationDecisionV1::Append => {
-                    insert_event(&transaction, &event)?;
-                    events.push(event.clone());
+                    ledger.append(&event)?;
                     appended.push(event);
                     if index == 0
                         && failure == Some(ChatBindFailurePoint::AfterPreparationBindBeforeChat)
@@ -1531,9 +1522,8 @@ impl Storage {
                 }
             }
         }
-        let final_projection = replay_storage_ledger(&transaction, &events)?;
         for event in &appended {
-            write_projection(&transaction, event, &final_projection)?;
+            ledger.write(event)?;
         }
         transaction.commit().map_err(sqlite_error)?;
         if !appended.is_empty() {
@@ -1552,13 +1542,12 @@ impl Storage {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sqlite_error)?;
         verify_append_runtime_state(&transaction)?;
-        let mut events = load_events(&transaction)?;
+        let mut ledger = LedgerAppend::new(&transaction)?;
         let mut appended = Vec::new();
         for event in incoming {
-            match classify_storage_operation(&transaction, &events, event)? {
+            match ledger.classify(event)? {
                 OperationDecisionV1::Append => {
-                    insert_event(&transaction, event)?;
-                    events.push(event.clone());
+                    ledger.append(event)?;
                     appended.push(event);
                 }
                 OperationDecisionV1::DuplicateNoOp => {}
@@ -1570,15 +1559,71 @@ impl Storage {
                 }
             }
         }
-        let projection = replay_storage_ledger(&transaction, &events)?;
         let changed = !appended.is_empty();
         for event in appended {
-            write_projection(&transaction, event, &projection)?;
+            ledger.write(event)?;
         }
         transaction.commit().map_err(sqlite_error)?;
         if changed {
             self.note_maintenance_invalidation();
         }
+        Ok(())
+    }
+
+    /// Test-only bulk history (the read-latency seed `read_latency_seed`, and
+    /// enough events for compaction in `tests/ledger_append.rs`): `copies`
+    /// more upserts of one aggregate's current record, each its own ledger
+    /// event with IDs from its sequence, in one transaction through the
+    /// ordinary insert (source index, materialization state), then one replay
+    /// for the projection. It does not depend on the append path it helps to
+    /// measure.
+    #[cfg(test)]
+    pub(crate) fn pad_ledger_for_test(
+        &mut self,
+        aggregate_type: &str,
+        aggregate_id: &str,
+        copies: usize,
+    ) -> Result<(), SidecarError> {
+        self.ensure_writes_admitted()?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sqlite_error)?;
+        verify_append_runtime_state(&transaction)?;
+        let events = load_events(&transaction)?;
+        let projection = replay_storage_ledger(&transaction, &events)?;
+        let mut record = projection_table(&projection, aggregate_type)
+            .and_then(|table| table.get(aggregate_id))
+            .cloned()
+            .ok_or_else(|| SidecarError::new("projectionMissing", "padding needs an existing record"))?;
+        let mut sequence = required_u64(&record, "last_event_sequence")?;
+        record.remove("last_event_sequence");
+        let payload = canonical_json_v1(Value::Object(record)).map_err(storage_contract_error)?;
+        let mut last = None;
+        for _ in 0..copies {
+            sequence += 1;
+            let event = LedgerEventV1 {
+                event_id: format!("evt_pad_{aggregate_type}_{aggregate_id}_{sequence}"),
+                operation_id: format!("op_pad_{aggregate_type}_{aggregate_id}_{sequence}"),
+                request_id: None,
+                aggregate_type: aggregate_type.to_string(),
+                aggregate_id: aggregate_id.to_string(),
+                aggregate_sequence: sequence,
+                event_type: format!("{aggregate_type}.upserted"),
+                payload_schema_version: SQLITE_SCHEMA_VERSION,
+                canonical_json_payload: payload.clone(),
+                timestamp: now_utc(),
+            };
+            insert_event(&transaction, &event)?;
+            last = Some(event);
+        }
+        if let Some(event) = last {
+            let events = load_events(&transaction)?;
+            let projection = replay_storage_ledger(&transaction, &events)?;
+            write_projection(&transaction, &event, &projection)?;
+        }
+        transaction.commit().map_err(sqlite_error)?;
+        self.note_maintenance_invalidation();
         Ok(())
     }
 
@@ -4447,6 +4492,13 @@ fn replay_storage_ledger(
     connection: &Connection,
     events: &[LedgerEventV1],
 ) -> Result<ProjectionStateV1, SidecarError> {
+    crate::latency_log::step("ledger.replay", || replay_storage_ledger_untimed(connection, events))
+}
+
+fn replay_storage_ledger_untimed(
+    connection: &Connection,
+    events: &[LedgerEventV1],
+) -> Result<ProjectionStateV1, SidecarError> {
     if !matches!(
         storage_schema_version(connection)?,
         Some(STORAGE_LIFETIME_SCHEMA_VERSION_V8)
@@ -4486,30 +4538,38 @@ fn replay_storage_ledger(
             return Err(storage_v8_compaction_state_error());
         }
         let key = (event.aggregate_type.clone(), event.aggregate_id.clone());
-        let expected = sequences
-            .get(&key)
-            .copied()
-            .unwrap_or(0)
-            .checked_add(1)
-            .ok_or_else(storage_v8_compaction_state_error)?;
-        if event.aggregate_sequence != expected {
-            return Err(storage_v8_compaction_state_error());
-        }
-        let mut payload: Map<String, Value> = serde_json::from_str(&event.canonical_json_payload)
-            .map_err(|_| storage_v8_compaction_state_error())?;
-        let id_field = aggregate_id_field_local(&event.aggregate_type)?;
-        if payload.get(id_field).and_then(Value::as_str) != Some(event.aggregate_id.as_str()) {
-            return Err(storage_v8_compaction_state_error());
-        }
-        payload.insert(
-            "last_event_sequence".to_string(),
-            Value::from(event.aggregate_sequence),
-        );
+        let payload = compacted_record_after(sequences.get(&key).copied().unwrap_or(0), event)?;
         projection_table_mut_local(&mut projection, &event.aggregate_type)?
             .insert(event.aggregate_id.clone(), payload);
         sequences.insert(key, event.aggregate_sequence);
     }
     Ok(projection)
+}
+
+/// One step of the compacted replay above, after its event checks: the record
+/// `event` makes of its aggregate when the aggregate's last sequence (live or
+/// compacted) is `previous`. Appends take the same step (`ledger_append`).
+fn compacted_record_after(
+    previous: u64,
+    event: &LedgerEventV1,
+) -> Result<Map<String, Value>, SidecarError> {
+    let expected = previous
+        .checked_add(1)
+        .ok_or_else(storage_v8_compaction_state_error)?;
+    if event.aggregate_sequence != expected {
+        return Err(storage_v8_compaction_state_error());
+    }
+    let mut payload: Map<String, Value> = serde_json::from_str(&event.canonical_json_payload)
+        .map_err(|_| storage_v8_compaction_state_error())?;
+    let id_field = aggregate_id_field_local(&event.aggregate_type)?;
+    if payload.get(id_field).and_then(Value::as_str) != Some(event.aggregate_id.as_str()) {
+        return Err(storage_v8_compaction_state_error());
+    }
+    payload.insert(
+        "last_event_sequence".to_string(),
+        Value::from(event.aggregate_sequence),
+    );
+    Ok(payload)
 }
 
 fn load_verified_compaction_seeds(
@@ -4580,6 +4640,21 @@ fn load_verified_compaction_seeds(
     Ok(seeds)
 }
 
+#[cfg(test)]
+fn projection_table<'a>(
+    projection: &'a ProjectionStateV1,
+    aggregate_type: &str,
+) -> Option<&'a BTreeMap<String, Map<String, Value>>> {
+    match aggregate_type {
+        "app_instance" => Some(&projection.app_instances),
+        "project" => Some(&projection.projects),
+        "chat" => Some(&projection.chats),
+        "run" => Some(&projection.runs),
+        "lock" => Some(&projection.locks),
+        _ => None,
+    }
+}
+
 fn projection_table_mut_local<'a>(
     projection: &'a mut ProjectionStateV1,
     aggregate_type: &str,
@@ -4610,6 +4685,20 @@ fn classify_storage_operation(
     existing_events: &[LedgerEventV1],
     incoming: &LedgerEventV1,
 ) -> Result<OperationDecisionV1, SidecarError> {
+    let live = existing_events
+        .iter()
+        .find(|event| event.operation_id == incoming.operation_id);
+    classify_storage_operation_against(connection, live, incoming)
+}
+
+/// `classify_storage_operation` given the live event that holds the incoming
+/// operation (`operation_id` is UNIQUE, so there is at most one).
+fn classify_storage_operation_against(
+    connection: &Connection,
+    live: Option<&LedgerEventV1>,
+    incoming: &LedgerEventV1,
+) -> Result<OperationDecisionV1, SidecarError> {
+    let existing_events = live.map(std::slice::from_ref).unwrap_or(&[]);
     if !matches!(
         storage_schema_version(connection)?,
         Some(STORAGE_LIFETIME_SCHEMA_VERSION_V8)
@@ -4631,10 +4720,7 @@ fn classify_storage_operation(
     {
         return classify_operation_v1(existing_events, incoming).map_err(storage_contract_error);
     }
-    if let Some(live) = existing_events
-        .iter()
-        .find(|event| event.operation_id == incoming.operation_id)
-    {
+    if let Some(live) = live {
         let rowid = connection
             .query_row(
                 "SELECT rowid FROM events WHERE operation_id=?1;",
@@ -4735,6 +4821,10 @@ fn verify_projection_columns(connection: &Connection) -> Result<(), SidecarError
 }
 
 pub(crate) fn load_events(connection: &Connection) -> Result<Vec<LedgerEventV1>, SidecarError> {
+    crate::latency_log::step("ledger.load", || load_events_untimed(connection))
+}
+
+fn load_events_untimed(connection: &Connection) -> Result<Vec<LedgerEventV1>, SidecarError> {
     let mut statement = connection
         .prepare(
             "SELECT event_id, operation_id, request_id, aggregate_type, aggregate_id, \
@@ -4786,6 +4876,30 @@ fn load_projection_memo(
     load_projection_with(connection, Some(memo), selection)
 }
 
+/// An `app_instances` row as a projection record.
+fn app_instance_record(
+    id: String,
+    pid: u32,
+    platform: String,
+    started: String,
+    heartbeat: String,
+    clean: Option<String>,
+    sequence: u64,
+) -> Map<String, Value> {
+    json!({
+        "sidecar_instance_id": id,
+        "pid": pid,
+        "platform": platform,
+        "started_at": started,
+        "heartbeat_at": heartbeat,
+        "clean_shutdown_at": clean,
+        "last_event_sequence": sequence,
+    })
+    .as_object()
+    .expect("object literal")
+    .clone()
+}
+
 fn load_projection_with(
     connection: &Connection,
     memo: Option<&ProjectionMemo>,
@@ -4817,18 +4931,7 @@ fn load_projection_with(
         }
         projection.app_instances.insert(
             id.clone(),
-            json!({
-                "sidecar_instance_id": id,
-                "pid": pid,
-                "platform": platform,
-                "started_at": started,
-                "heartbeat_at": heartbeat,
-                "clean_shutdown_at": clean,
-                "last_event_sequence": sequence,
-            })
-            .as_object()
-            .expect("object literal")
-            .clone(),
+            app_instance_record(id, pid, platform, started, heartbeat, clean, sequence),
         );
     }
     drop(statement);
@@ -5300,6 +5403,15 @@ fn write_projection(
         _ => None,
     }
     .ok_or_else(|| SidecarError::new("projectionMissing", "reducer omitted event aggregate"))?;
+    write_projection_record(transaction, event, record)
+}
+
+/// Writes `record` (the replayed record of `event`'s aggregate) as its row.
+fn write_projection_record(
+    transaction: &Transaction<'_>,
+    event: &LedgerEventV1,
+    record: &Map<String, Value>,
+) -> Result<(), SidecarError> {
     let sequence = required_u64(record, "last_event_sequence")?;
     let mut payload = record.clone();
     payload.remove("last_event_sequence");

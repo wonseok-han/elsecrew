@@ -55,6 +55,7 @@ fn durable_fixture_open_migrates_reopens_and_does_not_enable_product_open() {
 
 mod catalog;
 mod compaction_writer_v10;
+mod ledger_append;
 mod reopen_bytes;
 mod reopen_canonical;
 mod reopen_closure;

@@ -3395,6 +3395,9 @@ mod save_recovery_dispatch_tests;
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
 
+#[cfg(all(test, target_os = "macos"))]
+mod read_latency_seed;
+
 #[cfg(all(test, not(target_os = "macos")))]
 mod unsupported_platform_tests {
     use super::*;
