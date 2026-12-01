@@ -24,23 +24,43 @@ fn env_number(name: &str, default: usize) -> usize {
     std::env::var(name).ok().and_then(|value| value.parse().ok()).unwrap_or(default)
 }
 
+/// A Git command for the seed's own repositories: every inherited `GIT_*`
+/// variable (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`,
+/// `GIT_OBJECT_DIRECTORY`, configuration and so on) is dropped, so a shell
+/// that points Git at another repository never has that repository changed
+/// (PR #28 review B2). The product's own Git commands clear the whole
+/// environment already (`ProjectManager::fixed_git_command`).
+fn seed_git(dir: &Path, inherited: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>) -> Command {
+    let mut command = Command::new("/usr/bin/git");
+    command
+        .current_dir(dir)
+        .env_clear()
+        .envs(inherited.into_iter().filter(|(name, _)| !name.to_string_lossy().to_ascii_uppercase().starts_with("GIT_")))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CEILING_DIRECTORIES", dir.parent().unwrap_or(dir));
+    command
+}
+
 fn git_repository(dir: &Path) {
+    git_repository_from(dir, std::env::vars_os().collect());
+}
+
+fn git_repository_from(dir: &Path, inherited: Vec<(std::ffi::OsString, std::ffi::OsString)>) {
     std::fs::create_dir_all(dir).unwrap();
+    let dir = std::fs::canonicalize(dir).unwrap();
     std::fs::write(dir.join("README.md"), "# Read latency bench\n\nA tiny synthetic project.\n").unwrap();
-    for args in [
-        vec!["init", "-q", "--template="],
-        vec!["add", "."],
-        vec!["-c", "core.hooksPath=/dev/null", "-c", "user.name=Bench", "-c", "user.email=bench@example.invalid", "commit", "-qm", "start"],
-    ] {
-        let status = Command::new("/usr/bin/git")
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .status()
-            .unwrap();
-        assert!(status.success());
-    }
+    let run = |args: &[&str]| {
+        let output = seed_git(&dir, inherited.clone()).args(args).output().unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        output.stdout
+    };
+    run(&["init", "-q", "--template="]);
+    // The repository the next commands change is this folder's own.
+    let git_dir = String::from_utf8(run(&["rev-parse", "--absolute-git-dir"])).unwrap();
+    assert_eq!(std::path::Path::new(git_dir.trim()), dir.join(".git"), "the seed's Git commands must work on its own repository");
+    run(&["add", "."]);
+    run(&["-c", "core.hooksPath=/dev/null", "-c", "user.name=Bench", "-c", "user.email=bench@example.invalid", "commit", "-qm", "start"]);
 }
 
 fn task(sidecar: &mut Sidecar, project_id: &str, goal: &str, label: &str) -> Value {
@@ -94,6 +114,9 @@ fn ledger_size(storage: &Storage) -> (u64, u64) {
 #[ignore = "writes the read-latency bench seed; run by scripts/m5-read-latency-bench.mjs"]
 fn write_read_latency_seed() {
     let root = PathBuf::from(std::env::var_os("ELSECREW_READ_LATENCY_SEED").expect("ELSECREW_READ_LATENCY_SEED names an empty folder"));
+    // The product keeps canonical paths (macOS `/tmp` is `/private/tmp`).
+    std::fs::create_dir_all(&root).unwrap();
+    let root = std::fs::canonicalize(&root).unwrap();
     let target_events = env_number("ELSECREW_READ_LATENCY_EVENTS", 8_666) as u64;
     let target_bytes = env_number("ELSECREW_READ_LATENCY_BYTES", 46_000_000) as u64;
     let padding_tasks = env_number("ELSECREW_READ_LATENCY_PADDING_TASKS", 40);
@@ -183,4 +206,38 @@ fn write_read_latency_seed() {
     });
     std::fs::write(root.join("seed.json"), serde_json::to_vec_pretty(&seed).unwrap()).unwrap();
     println!("{seed}");
+}
+
+/// PR #28 review B2: a shell whose `GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE`
+/// point at another repository leaves that repository untouched, and the
+/// seed's repository gets its commit.
+#[test]
+fn the_seed_repository_ignores_git_variables_pointing_elsewhere() {
+    let root = tempfile::tempdir().unwrap();
+    let root_path = std::fs::canonicalize(root.path()).unwrap();
+    let other = root_path.join("other");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join("keep.txt"), "keep\n").unwrap();
+    let plain = |dir: &Path, args: &[&str]| {
+        let output = seed_git(dir, std::iter::empty()).args(args).output().unwrap();
+        assert!(output.status.success(), "{args:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    plain(&other, &["init", "-q", "--template="]);
+    plain(&other, &["add", "."]);
+    plain(&other, &["-c", "user.name=Other", "-c", "user.email=other@example.invalid", "commit", "-qm", "other"]);
+    let before = plain(&other, &["rev-parse", "HEAD"]);
+    let inherited = vec![
+        ("GIT_DIR".into(), other.join(".git").into_os_string()),
+        ("GIT_WORK_TREE".into(), other.clone().into_os_string()),
+        ("GIT_INDEX_FILE".into(), other.join(".git/index").into_os_string()),
+        ("GIT_COMMON_DIR".into(), other.join(".git").into_os_string()),
+        ("PATH".into(), "/usr/bin:/bin".into()),
+    ];
+    let seed = root_path.join("seed-project");
+    git_repository_from(&seed, inherited);
+    assert_eq!(plain(&other, &["rev-parse", "HEAD"]), before, "the other repository got a commit");
+    assert_eq!(plain(&other, &["ls-files"]), "keep.txt\n", "the other repository's index changed");
+    assert_eq!(plain(&seed, &["ls-files"]), "README.md\n");
+    assert_eq!(plain(&seed, &["log", "--format=%s"]), "start\n");
 }

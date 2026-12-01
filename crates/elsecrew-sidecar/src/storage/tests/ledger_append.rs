@@ -493,3 +493,137 @@ fn a_batch_sees_its_own_earlier_appends() {
     assert_eq!(record["note"], 2);
     verify_projection_replay(&storage.connection).unwrap();
 }
+
+/// A project event made by this test (its own IDs and timestamp).
+fn project_event(id: &str, sequence: u64, note: u64) -> LedgerEventV1 {
+    event(
+        &format!("evt_cb_{id}_{sequence}"),
+        &format!("op_cb_{id}_{sequence}"),
+        "project",
+        id,
+        sequence,
+        Value::Object(payload("project", id, note)),
+        "2026-12-01T00:00:00Z",
+    )
+}
+
+/// Maintenance (lifetime records, then compaction) until it has nothing left.
+fn compact_to_rest(storage: &mut Storage) {
+    let mut scheduler = CooperativeScheduler::default();
+    for _ in 0..5_000 {
+        let result = scheduler.tick(storage).unwrap();
+        if result == crate::storage_lifetime::scheduler::MaintenanceTickResult::NoWork && scheduler.is_dormant() {
+            return;
+        }
+    }
+    panic!("maintenance did not come to rest");
+}
+
+fn prefixes(storage: &Storage, id: &str) -> Vec<u64> {
+    let mut statement = storage
+        .connection
+        .prepare("SELECT deleted_through_sequence FROM ledger_compaction_prefixes WHERE aggregate_type='project' AND aggregate_id=?1 ORDER BY deleted_through_sequence")
+        .unwrap();
+    statement.query_map([id], |row| row_u64(row, 0)).unwrap().collect::<Result<_, _>>().unwrap()
+}
+
+fn live_sequences(storage: &Storage, id: &str) -> (u64, u64) {
+    storage
+        .connection
+        .query_row("SELECT min(aggregate_sequence), max(aggregate_sequence) FROM events WHERE aggregate_type='project' AND aggregate_id=?1", [id], |row| Ok((row_u64(row, 0)?, row_u64(row, 1)?)))
+        .unwrap()
+}
+
+/// PR #28 review I3: the compaction boundary and retries, pinned rather than
+/// left to the random scripts. On V10 and V13, for the lookups and the old
+/// full replay alike: after a compaction deletes an aggregate's early events,
+/// the same event again is a no-op and the same operation with other content
+/// a conflict (both judged against the frozen receipt); an event whose first
+/// attempt failed after its insert commits when retried; and after a second
+/// compaction with a later cutoff the next writes continue the sequence.
+#[test]
+fn compaction_boundaries_and_retries_behave_alike_with_and_without_lookups() {
+    const P: &str = "project_la_1";
+    for shape in [Shape::AdmissionV10, Shape::DurableV13] {
+        let mut outcomes: Vec<Vec<Outcome>> = Vec::new();
+        let mut projections = Vec::new();
+        for oracle in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("ledger.sqlite3");
+            let mut storage = open(shape, &path);
+            let mut run = |storage: &mut Storage, action: &mut dyn FnMut(&mut Storage) -> Outcome| {
+                if oracle { with_full_replay_oracle(|| action(storage)) } else { action(storage) }
+            };
+            let mut seen = Vec::new();
+            for sequence in 1..=1_012 {
+                let event = project_event(P, sequence, sequence);
+                assert_eq!(run(&mut storage, &mut |s| outcome(s.append_event(&event))), Ok("Committed".into()));
+            }
+            compact_to_rest(&mut storage);
+            let first_cutoff = *prefixes(&storage, P).last().expect("the first compaction made a prefix");
+            assert!(live_sequences(&storage, P).0 > 1, "event 1 was compacted away");
+
+            // The very first event again, and its operation with other content.
+            let first = project_event(P, 1, 1);
+            seen.push(run(&mut storage, &mut |s| outcome(s.append_event(&first))));
+            let mut changed = first.clone();
+            changed.canonical_json_payload = canonical_json_v1(Value::Object(payload("project", P, 999))).unwrap();
+            seen.push(run(&mut storage, &mut |s| outcome(s.append_event(&changed))));
+            // An event whose first attempt failed after its insert, retried.
+            let next = project_event(P, 1_013, 1_013);
+            seen.push(run(&mut storage, &mut |s| outcome(s.append_event_with_failure(&next, Some(AppendFailurePoint::AfterEventInsertBeforeProjection)))));
+            assert_eq!(live_sequences(&storage, P).1, 1_012, "the failed attempt left nothing");
+            seen.push(run(&mut storage, &mut |s| outcome(s.append_event(&next))));
+            // Retried again before maintenance wrote its receipt: refused
+            // without writing (as before this change); after it, a no-op.
+            seen.push(run(&mut storage, &mut |s| outcome(s.append_event(&next))));
+            compact_to_rest(&mut storage);
+            seen.push(run(&mut storage, &mut |s| outcome(s.append_event(&next))));
+
+            // A second compaction with a later cutoff, then the next writes.
+            for sequence in 1_014..=2_030 {
+                let event = project_event(P, sequence, sequence);
+                assert_eq!(run(&mut storage, &mut |s| outcome(s.append_event(&event))), Ok("Committed".into()));
+            }
+            compact_to_rest(&mut storage);
+            let cutoffs = prefixes(&storage, P);
+            assert!(cutoffs.len() >= 2 && *cutoffs.last().unwrap() > first_cutoff, "{cutoffs:?}: no later cutoff");
+            seen.push(run(&mut storage, &mut |s| outcome(s.upsert_projection_records_atomic_checked(
+                vec![upsert("project", P, "op_cb_after_second".into(), 3_000)],
+                &[("project", P, 2_030)],
+            ))));
+            // New operations at a sequence behind the head and past it.
+            for (label, sequence) in [("stale", 1_500), ("gap", 2_100)] {
+                let mut event = project_event(P, sequence, 0);
+                event.event_id = format!("evt_cb_{label}");
+                event.operation_id = format!("op_cb_{label}");
+                seen.push(run(&mut storage, &mut |s| outcome(s.append_event(&event))));
+            }
+            let record = storage.projection_record("project", P).unwrap().unwrap();
+            assert_eq!(record["last_event_sequence"], 2_031);
+            assert_eq!(record["note"], 3_000);
+            verify_projection_replay(&storage.connection).unwrap();
+            projections.push(load_projection(&storage.connection).unwrap());
+            drop(storage);
+            let reopened = open(shape, &path);
+            assert_eq!(&load_projection(&reopened.connection).unwrap(), projections.last().unwrap());
+            outcomes.push(seen);
+        }
+        let expected_head: Vec<Outcome> = vec![
+            Ok("DuplicateNoOp".into()),
+            Ok("Conflict".into()),
+            Err(("injectedFailure".into(), "failure injected after event insert before projection update".into())),
+            Ok("Committed".into()),
+            Err(("storageSchemaMismatch".into(), "storage v8 compaction state is not runnable before the next reviewed consumer".into())),
+            Ok("DuplicateNoOp".into()),
+            Ok("[Committed]".into()),
+        ];
+        assert_eq!(outcomes[0], outcomes[1], "{shape:?}: lookups and full replay differ");
+        assert_eq!(outcomes[0][..7], expected_head[..], "{shape:?}");
+        // A sequence behind the head and a gap are refused alike.
+        assert!(outcomes[0][7].is_err() && outcomes[0][8].is_err(), "{shape:?}: {:?}", &outcomes[0][7..]);
+        assert_eq!(outcomes[0].len(), 9);
+        assert_eq!(outcomes[0], outcomes[1], "{shape:?}: lookups and full replay differ");
+        assert_eq!(projections[0], projections[1], "{shape:?}");
+    }
+}

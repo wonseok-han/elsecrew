@@ -2,6 +2,17 @@
 
 최신 macOS visible combined 측정(2026-11-10, HEAD1ebf8383)은 유휴441.58MiB만400MiB 기준을 초과했다. 최대746.36MiB·잔류증분33.34MiB·입력29.7ms·main/renderer long-task35.653/55ms는 이번 단회에서 기준 이내다. 진단 FAIL이며 전체G6/10회 반복 통과는 아니다. 시험 앱/임시 프로젝트는 정리했다. 유휴 예산은 사용자 승인으로512MiB로 변경했으며 과거 FAIL은 보존한다. Windows 후보076e23a0 추가CI 승인·실제 재검증 및 최종 통합·출시 검증이 남는다.
 
+### 2026-12-01 · by Claude Opus 5.5 (claude-opus-5-5) — PR #28 Codex 검토(차단 2·중요 2·경미 1) 반영 (`orca/ade-read-latency-ledger`)
+검토 `/Users/wonseok-han/orca/workspaces/elsecrew/REVIEW-pr28.md`(대상 c20eb3f4). 제품 원장 경로에는 차단이 없었고, 차단 둘은 측정 도구에 있었다. 현행 설명은 architecture "엔진 루프와 실행 시작"의 합성 측정과 §2 "원장 쓰기 증분화".
+
+- **B1 시드 소유 확인 전 삭제**: `--seed`가 형제 `.pristine`만 있으면 대상을 지우고 그 뒤에 `seed.json`을 읽었고, `--make-seed`는 기존 `.pristine`을 지웠다. 이제 `--make-seed`는 비었거나 없는 폴더만 받고 기존 `.pristine`은 거절하며, 둘에 표식 파일(`.elsecrew-read-latency-seed`: 도구 이름·정규 경로)을 남긴다. 측정은 표식 있는 원본과 `seed.json`(schema·라운드·작업 수)을 먼저 확인하고, 대상은 같은 표식이 있을 때만 지운다. 시험 `tests/m5-read-latency-bench.test.mts` 3건, 검토의 재현(`data/keep.txt` + 다른 `data.pristine`)을 CLI로 다시 돌려 거절·보존 확인.
+- **B2 상속된 `GIT_DIR`**: 시드의 git 명령이 호출 셸의 `GIT_DIR` 등으로 다른 저장소를 바꿀 수 있었다. Node는 cargo에 `GIT_*`를 빼고 넘기고, Rust 시드의 git은 `env_clear` 뒤 `GIT_*` 아닌 변수만 다시 넣으며 `rev-parse --absolute-git-dir`가 그 폴더 자신의 `.git`인지 확인한다(`seed_git`). 시험 `read_latency_seed::the_seed_repository_ignores_git_variables_pointing_elsewhere`(다른 저장소를 가리키는 `GIT_DIR`·`GIT_WORK_TREE`·`GIT_INDEX_FILE`·`GIT_COMMON_DIR`: 그 저장소 HEAD·인덱스 불변, 시드 저장소에 커밋), Node 환경 필터 시험. `GIT_DIR=/nonexistent/.git`를 둔 셸에서 작은 시드 생성 성공. 제품 git은 원래 `env_clear()`라 해당 없음.
+- **I3 압축 경계·재시도 고정**: 고정 시험 `compaction_boundaries_and_retries_behave_alike_with_and_without_lookups`(V10·V13, 증분과 옛 전체 재생의 결과·projection 동일 단언). 이벤트 1,012개 → 압축(첫 이벤트 삭제 확인) → 그 이벤트 같은 재시도 `DuplicateNoOp`, 다른 내용 `Conflict` → 삽입 뒤 실패 주입(아무것도 안 남음) → 같은 이벤트 재시도 `Committed` → 1,017개 더 → 두 번째 압축(더 뒤 경계 확인) → 조건 붙은 upsert `Committed`(순번 2,031) → 낡은·건너뛴 순번 거절 → `verify_projection_replay`·재열기. 연산 조회 생략 돌연변이를 넣으면 이 시험이 실패한다(복구함).
+  - **함께 찾은 원래 동작(변경 아님)**: 압축된 원장에서 방금 커밋한 살아 있는 이벤트를 정비(영수증)가 오기 전에 같은 내용으로 다시 보내면 `DuplicateNoOp`가 아니라 `storageSchemaMismatch`로 거절된다(쓰기 없음). 옛 전체 재생도 같다. 정비 뒤에는 `DuplicateNoOp`. 응답을 잃은 쓰기를 곧바로 다시 보내는 제품 경로가 압축된 DB에서 이 오류를 볼 수 있는지는 확인하지 않았다(후속 확인 후보).
+- **I2 시작 실패를 성공으로 종료**: `judgeReport`가 라운드 수, 시작 수락 수(라운드×4), 따뜻한 실행 유지, 조건·읽기별 표본 5개 이상, 읽기 실패 0을 본다. 하나라도 어긋나면 `INCOMPLETE`·종료 코드 1, 이유는 `report.problems`. Node 시험 1건, 1라운드 실측(시작 4개 모두 수락, 시작 중 표본 0)이 `INCOMPLETE`·종료 1로 끝남을 확인.
+- **경미 `/tmp` 경로**: Node(`canonicalTarget`, 부모 realpath)와 Rust 시드(`canonicalize`) 양쪽에서 정규화. `/tmp/elsecrew-mini-seed-*`로 작은 시드 생성 성공(`/private/tmp/...`로 기록).
+- **검증**: `cargo test -p elsecrew-sidecar --lib -- storage::tests::ledger_append read_latency_seed` 6/6(무시 1, 196초), Node 새 시험 6/6. 이 작업 공간의 `npm test` 전체는 `node_modules` 없음(`typescript` 패키지 없음)으로 14개 파일이 불러오기에서 실패해 CI에 맡긴다. 제품 코드(원장 경로)는 이번에 바꾸지 않았다.
+
 ### 2026-12-01 · by Claude Opus 5.5 (claude-opus-5-5) — ADE 실행 시작 중 읽기 지연: 원장 쓰기 증분화 (`orca/ade-read-latency-ledger`, 기준 feature/ade = main 25a577e2)
 조정자 지시 작업. PR #25 실측(작업 중 실행 1개 옆에서 Claude 2·Codex 2 시작, 1초마다 세 읽기)에서 시작 중 파일 읽기/승인 목록/작업 조회 p95가 36.8/36.2/35.9초였고, 원인 후보는 쓰기마다 원장 전체를 재생하는 비용이었다. 현행 설명은 architecture §2 "원장 쓰기 증분화"와 "엔진 루프와 실행 시작"의 합성 측정.
 
