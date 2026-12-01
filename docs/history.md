@@ -27,6 +27,7 @@
   - 처음 구현은 실패 주입 지점을 재생 한 걸음 뒤에 두어 기존 시험 `bounded_v6_ready_append_invalidates_but_duplicate_and_conflict_do_not`이 잡았다(주입 오류 대신 id 불일치 오류). `append_then`으로 삽입과 한 걸음 사이에 되돌렸다.
 - **원래 있던 틈(이번 변경 아님, 미수정)**: 압축된 원장의 재생은 페이로드 정규 JSON 여부를 보지 않아, 비정규 페이로드를 직접 `append_event`하면 예전에도 지금도 커밋되고 다음 시작 검사에서 거절된다(`source column is not valid canonical JSON`). 제품 쓰기는 늘 `canonical_json_v1`을 거쳐 닿지 않는다.
 - **검증**: `cargo test --workspace` core 272·protocol 75·sidecar 997(무시 47)·stdio 통합 16 실패 0(sidecar 1065초). 새 시험 4개 통과(압축 묶음 164초, CI `storage-b` 묶음에 들어감). `git diff --check`, `m5:check:history`.
+- **PR #28**(base `feature/ade`): CI(87e553d3) 8개 모두 통과, CLEAN·MERGEABLE. `sidecar (macos, chat)`은 두 번 시험 전에 취소됐다(주석 "The job was not acquired by Runner of type hosted even after multiple attempts", macOS arm64 실행기 용량 부족, 단계 0개). 세 번째에 통과. `test (macos-latest)` 첫 실행은 렌더러 스모크 `older conversation page` 시간 초과(sidecar 안 쓰는 화면 시험, 이번 변경 무관)였고 재실행 통과.
 - **남은 것**: 실계정 재측정(범위 밖, 승인 필요)으로 네이티브 시작에서 1초를 확인해야 한다. 네이티브 시작은 확인·서명·handshake 걸음이 더 있고, 합성 개선 뒤 남은 루프 점유는 실행 폴링(최장 0.28초)과 정비 틱(최장 71ms)이다. Codex `failed at initialize`는 별도.
 
 ### 2026-12-01 · by Claude Opus 5.5 (claude-opus-5-5) — ADE 안정화 A 후속: 소유 미확인 그룹원 기록·불안정 시험 (`orca/ade-stab-a-followup`, 기준 feature/ade 99f05fd8)
