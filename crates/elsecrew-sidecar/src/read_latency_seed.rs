@@ -42,14 +42,35 @@ fn seed_git(dir: &Path, inherited: impl IntoIterator<Item = (std::ffi::OsString,
     command
 }
 
+/// Creates `path` with `bytes`; fails if anything is there, a link included
+/// (create_new = O_CREAT|O_EXCL, plus O_NOFOLLOW). Every file this module
+/// writes goes through here (PR #28 fourth check).
+fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .mode(0o644)
+        .open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// Creates the folder `path` (its parent must exist); fails if anything is there.
+fn create_new_dir(path: &Path) {
+    std::fs::create_dir(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
 fn git_repository(dir: &Path) {
     git_repository_from(dir, std::env::vars_os().collect());
 }
 
 fn git_repository_from(dir: &Path, inherited: Vec<(std::ffi::OsString, std::ffi::OsString)>) {
-    std::fs::create_dir_all(dir).unwrap();
+    create_new_dir(dir);
     let dir = std::fs::canonicalize(dir).unwrap();
-    std::fs::write(dir.join("README.md"), "# Read latency bench\n\nA tiny synthetic project.\n").unwrap();
+    write_new(&dir.join("README.md"), b"# Read latency bench\n\nA tiny synthetic project.\n").unwrap();
     let run = |args: &[&str]| {
         let output = seed_git(&dir, inherited.clone()).args(args).output().unwrap();
         assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
@@ -117,9 +138,10 @@ fn write_read_latency_seed() {
     // The product keeps canonical paths (macOS `/tmp` is `/private/tmp`).
     // The bench creates the folder (it must not have existed); run alone,
     // this makes a missing one without making any parent.
-    if !root.exists() {
-        std::fs::create_dir(&root).unwrap();
+    if std::fs::symlink_metadata(&root).is_err() {
+        create_new_dir(&root);
     }
+    assert!(std::fs::symlink_metadata(&root).unwrap().is_dir(), "the seed folder must be a real folder, not a link");
     let root = std::fs::canonicalize(&root).unwrap();
     let target_events = env_number("ELSECREW_READ_LATENCY_EVENTS", 8_666) as u64;
     let target_bytes = env_number("ELSECREW_READ_LATENCY_BYTES", 46_000_000) as u64;
@@ -127,14 +149,14 @@ fn write_read_latency_seed() {
     let rounds = env_number("ELSECREW_READ_LATENCY_ROUNDS", 12);
     assert!(std::fs::read_dir(&root).map(|mut entries| entries.next().is_none()).unwrap_or(true), "the seed folder must be empty");
     let engine = root.join("engine");
-    std::fs::create_dir_all(&engine).unwrap();
+    create_new_dir(&engine);
 
     let runtime = AgentRuntime::fake(crate::chat::test_binary::test_sidecar_binary(), FakeScenario::PacedLongStreamReadOnly);
     let ready = SidecarSession::new("read_latency_seed".into(), AgentRuntime::blocked()).ready.clone();
     let mut sidecar = Sidecar::initialize(engine.join(SQLITE_FILE_V1), ready, runtime, &AtomicBool::new(false)).unwrap();
     // New task folders stay inside the seed whichever build opens it later.
     let workspaces = root.join("workspaces");
-    std::fs::create_dir_all(&workspaces).unwrap();
+    create_new_dir(&workspaces);
     sidecar.projects.set_workspace_folder(&sidecar.storage, Some(workspaces.to_str().unwrap())).unwrap();
     sidecar.projects.set_provider_connection("claude-code", true).unwrap();
     // Warm run plus four starts of one provider (the fake agent is Claude Code).
@@ -164,6 +186,7 @@ fn write_read_latency_seed() {
     }
 
     let mut bench = Vec::new();
+    create_new_dir(&root.join("bench-projects"));
     for round in 0..rounds {
         let project = bench_project(&mut sidecar, &root.join("bench-projects").join(format!("round-{round}")), &format!("round_{round}"));
         for index in 0..TASKS_PER_ROUND {
@@ -208,7 +231,7 @@ fn write_read_latency_seed() {
         "paddingTasks": padding.len(),
         "rounds": rounds,
     });
-    std::fs::write(root.join("seed.json"), serde_json::to_vec_pretty(&seed).unwrap()).unwrap();
+    write_new(&root.join("seed.json"), &serde_json::to_vec_pretty(&seed).unwrap()).unwrap();
     println!("{seed}");
 }
 
@@ -220,8 +243,8 @@ fn the_seed_repository_ignores_git_variables_pointing_elsewhere() {
     let root = tempfile::tempdir().unwrap();
     let root_path = std::fs::canonicalize(root.path()).unwrap();
     let other = root_path.join("other");
-    std::fs::create_dir(&other).unwrap();
-    std::fs::write(other.join("keep.txt"), "keep\n").unwrap();
+    create_new_dir(&other);
+    write_new(&other.join("keep.txt"), b"keep\n").unwrap();
     let plain = |dir: &Path, args: &[&str]| {
         let output = seed_git(dir, std::iter::empty()).args(args).output().unwrap();
         assert!(output.status.success(), "{args:?}");
@@ -244,4 +267,37 @@ fn the_seed_repository_ignores_git_variables_pointing_elsewhere() {
     assert_eq!(plain(&other, &["ls-files"]), "keep.txt\n", "the other repository's index changed");
     assert_eq!(plain(&seed, &["ls-files"]), "README.md\n");
     assert_eq!(plain(&seed, &["log", "--format=%s"]), "start\n");
+}
+
+/// PR #28 fourth check: a link planted at `seed.json` (or `README.md`) while
+/// the seed is written is never written through, live or dangling, and a
+/// folder that is already there is not taken over.
+#[test]
+fn the_seed_never_writes_through_a_link_or_into_an_existing_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let root_path = std::fs::canonicalize(root.path()).unwrap();
+    let outside = root_path.join("outside.json");
+    std::fs::write(&outside, "outside").unwrap();
+    let seed = root_path.join("seed");
+    create_new_dir(&seed);
+    std::os::unix::fs::symlink(&outside, seed.join("seed.json")).unwrap();
+    let error = write_new(&seed.join("seed.json"), b"{\"schema\":1}").unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "outside");
+    std::fs::remove_file(&outside).unwrap();
+    assert_eq!(write_new(&seed.join("seed.json"), b"{}").unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+    assert!(!outside.exists(), "a dangling link was followed");
+    // An existing file is not truncated either.
+    std::fs::write(seed.join("plain.json"), "kept").unwrap();
+    assert!(write_new(&seed.join("plain.json"), b"new").is_err());
+    assert_eq!(std::fs::read_to_string(seed.join("plain.json")).unwrap(), "kept");
+    // A project folder that exists already (or a link to one) is refused
+    // before anything is written into it.
+    let existing = root_path.join("project");
+    create_new_dir(&existing);
+    assert!(std::panic::catch_unwind(|| git_repository_from(&existing, Vec::new())).is_err());
+    assert!(!existing.join("README.md").exists());
+    std::os::unix::fs::symlink(&existing, root_path.join("linked")).unwrap();
+    assert!(std::panic::catch_unwind(|| git_repository_from(&root_path.join("linked"), Vec::new())).is_err());
+    assert_eq!(std::fs::read_dir(&existing).unwrap().count(), 0);
 }

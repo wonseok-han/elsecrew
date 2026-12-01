@@ -2,6 +2,30 @@
 
 최신 macOS visible combined 측정(2026-11-10, HEAD1ebf8383)은 유휴441.58MiB만400MiB 기준을 초과했다. 최대746.36MiB·잔류증분33.34MiB·입력29.7ms·main/renderer long-task35.653/55ms는 이번 단회에서 기준 이내다. 진단 FAIL이며 전체G6/10회 반복 통과는 아니다. 시험 앱/임시 프로젝트는 정리했다. 유휴 예산은 사용자 승인으로512MiB로 변경했으며 과거 FAIL은 보존한다. Windows 후보076e23a0 추가CI 승인·실제 재검증 및 최종 통합·출시 검증이 남는다.
 
+### 2026-12-01 · by Claude Opus 5.5 (claude-opus-5-5) — PR #28 Codex 4차 확인(시드 계획 파일 링크) 반영: 파일·폴더 생성 지점 전수 정리 (`orca/ade-read-latency-ledger`)
+4차 확인 `/private/tmp/elsecrew-pr28-r4.6bBlrT/REVIEW-pr28-r4.md`(대상 2e43af61). 측정 도구의 새 설계는 통과. 남은 차단: Rust 시드가 끝에 `seed.json`을 `std::fs::write`로 열어 생성 중 놓인 링크를 따라 외부 파일을 덮어썼다. 지시대로 두 파일의 생성·쓰기 지점을 모두 나열해 고쳤다(git 자식 프로세스 제외).
+
+| 파일 · 지점 | 이전 | 이후 |
+| --- | --- | --- |
+| `read_latency_seed.rs` `git_repository_from` 프로젝트 폴더 | `create_dir_all` | `create_new_dir`(= `create_dir`, 부모 필요, 있으면 실패) |
+| 〃 `README.md` | `std::fs::write` | `write_new`(`OpenOptions` `create_new` + `O_NOFOLLOW`, 있으면·링크면 실패) |
+| 〃 시드 루트 | 없으면 `create_dir` | 없으면 `create_new_dir`, 있으면 링크 아닌 실제 폴더·빈 폴더만(측정에서는 Node가 방금 만든 폴더) |
+| 〃 `engine/` | `create_dir_all` | `create_new_dir` |
+| 〃 `workspaces/` | `create_dir_all` | `create_new_dir` |
+| 〃 `bench-projects/` | 라운드 폴더의 `create_dir_all`이 암묵적으로 만듦 | `create_new_dir`로 한 번 명시 |
+| 〃 `seed.json` (지적 지점) | `std::fs::write` | `write_new` |
+| 〃 시험 `other/`·`keep.txt`(임시 폴더) | `create_dir`·`std::fs::write` | `create_new_dir`·`write_new` |
+| 〃 새 시험의 `outside.json`·`plain.json` | — | 시험이 일부러 미리 둔 파일이라 `std::fs::write` 그대로(임시 폴더) |
+| `m5-read-latency-bench.mjs` `writeNew`(표식·결과·타이밍) | `O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW` | 그대로 |
+| 〃 `createSeedFolder` | `mkdirSync`(recursive 없음) | 그대로 |
+| 〃 `inWorkFolder` | `mkdtempSync`로 새 폴더, 끝에 그 폴더만 `rmSync` | 그대로 |
+| 〃 `measure` `home/` | `mkdirSync`(recursive 없음) | 그대로 |
+| 〃 복사·이름 바꾸기 | 없음(3차에서 제거) | 없음 |
+
+- **범위 밖(그대로)**: 시드 안에 제품 코드가 만드는 것(SQLite DB·앱 설정 파일·`ProjectManager`의 작업 공간과 git worktree·`pad_ledger_for_test`의 DB 쓰기), 엔진이 작업 폴더 안 타이밍 기록을 여는 것(`latency_log`, 제품), git 자식 프로세스. 모두 이 실행이 방금 만든 폴더(mkdtemp 아래 0700 또는 새로 만든 시드 폴더) 안이다.
+- **시험**: `read_latency_seed::the_seed_never_writes_through_a_link_or_into_an_existing_folder`: `seed.json` 자리에 외부 파일을 가리키는 링크(살아 있는·끊긴)를 두면 `AlreadyExists`로 실패하고 외부 파일 불변, 기존 파일을 자르지 않음, 이미 있는 프로젝트 폴더나 그 링크는 쓰기 전에 거절. `write_new`를 예전 `std::fs::write`로 되돌리면 이 시험이 실패함을 확인했다(복구함). 기존 Git 격리 시험 통과.
+- **끝까지 실행**: 작은 설정(이벤트 900, 2라운드)으로 시드 생성(새 `bench-projects/round-0·1` 포함) → 측정 → 작업 폴더 0개 남음, 시작 8개 수락, 표본 부족 `INCOMPLETE`(예상).
+
 ### 2026-12-01 · by Claude Opus 5.5 (claude-opus-5-5) — PR #28 Codex 3차 확인(경쟁 조건 2) 반영: 측정 도구 폴더 설계 교체 (`orca/ade-read-latency-ledger`)
 3차 확인 `/private/tmp/elsecrew-pr28-r3.EIgKhn/REVIEW-pr28-r3.md`(대상 3bdb1fd9). 링크 세 경우는 해소됐고, 다른 프로세스가 경로를 바꾸는 경쟁 둘이 남았다: 복사 중 대상 바꿔치기 → 소유 확인 없이 재귀 삭제, 준비와 완료 사이에 심은 표식 링크 → 일반 쓰기로 외부 파일 덮어쓰기. 조정자 지시대로 검사를 더 쌓지 않고 설계를 바꿨다. 현행 설명은 architecture "엔진 루프와 실행 시작"의 합성 측정.
 
