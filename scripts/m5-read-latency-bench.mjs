@@ -71,16 +71,25 @@ export function seedChildEnv(env) {
   return Object.fromEntries(Object.entries(env).filter(([name]) => !name.toUpperCase().startsWith("GIT_")));
 }
 
+const lstat = p => { try { return fs.lstatSync(p); } catch { return null; } };
+/** Refuses a symbolic link (or junction) anywhere the tool reads, copies or deletes (PR #28 re-review). */
+function refuseLink(p, what) {
+  if (lstat(p)?.isSymbolicLink()) throw new Error(`${p} (${what}) is a symbolic link; refused, nothing was changed`);
+}
+/** The mark of a real folder, read only from a real file in it. */
 const markOf = folder => {
-  try { return JSON.parse(fs.readFileSync(path.join(folder, SEED_MARK), "utf8")); } catch { return null; }
+  const mark = path.join(folder, SEED_MARK);
+  if (!lstat(folder)?.isDirectory() || !lstat(mark)?.isFile()) return null;
+  try { return JSON.parse(fs.readFileSync(mark, "utf8")); } catch { return null; }
 };
 const owned = (folder, seed) => markOf(folder)?.tool === "m5-read-latency-bench" && markOf(folder)?.seed === seed;
 
 /** Checks a target for `--make-seed`; throws before anything is touched. */
 export function prepareSeedTarget(dir) {
   dir = canonicalTarget(dir);
-  if (fs.existsSync(dir) && fs.readdirSync(dir).length) throw new Error(`${dir} must be empty or missing`);
-  if (fs.existsSync(`${dir}.pristine`)) throw new Error(`${dir}.pristine exists; remove it yourself if it is an old seed`);
+  refuseLink(dir, "seed");
+  if (lstat(dir) && (!lstat(dir).isDirectory() || fs.readdirSync(dir).length)) throw new Error(`${dir} must be empty or missing`);
+  if (lstat(`${dir}.pristine`)) throw new Error(`${dir}.pristine exists; remove it yourself if it is an old seed`);
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -92,6 +101,8 @@ function copyTree(from, to) {
 
 /** Marks a freshly written seed and keeps its pristine copy. */
 export function finishSeed(dir) {
+  refuseLink(dir, "seed");
+  if (lstat(`${dir}.pristine`)) throw new Error(`${dir}.pristine exists`);
   fs.writeFileSync(path.join(dir, SEED_MARK), JSON.stringify({ tool: "m5-read-latency-bench", seed: dir }));
   copyTree(dir, `${dir}.pristine`);
 }
@@ -109,6 +120,7 @@ function makeSeed(dir) {
 /** The checked plan of a marked pristine seed; throws if it is not one. */
 export function readPristine(dir) {
   const pristine = `${dir}.pristine`;
+  refuseLink(pristine, "pristine seed");
   if (!owned(pristine, dir)) throw new Error(`${pristine} is not a seed this tool made for ${dir} (run --make-seed first)`);
   const plan = JSON.parse(fs.readFileSync(path.join(pristine, "seed.json"), "utf8"));
   if (plan.schema !== 1 || !Number.isInteger(plan.rounds) || plan.rounds < 1 || !Array.isArray(plan.tasks) || plan.tasks.length !== plan.rounds * 5) {
@@ -120,12 +132,26 @@ export function readPristine(dir) {
 /** Puts the pristine seed back at `dir`. Deletes `dir` only when it is this tool's seed for `dir`. */
 export function restoreSeed(dir) {
   dir = canonicalTarget(dir);
+  const pristine = `${dir}.pristine`;
+  refuseLink(dir, "seed");
   const plan = readPristine(dir);
-  if (fs.existsSync(dir)) {
-    if (!owned(dir, dir)) throw new Error(`${dir} exists and is not this tool's seed; nothing was deleted`);
-    fs.rmSync(dir, { recursive: true, force: true });
+  // Two separate real folders, neither inside the other.
+  const real = fs.realpathSync(pristine);
+  const inside = (a, b) => a === b || a.startsWith(b + path.sep);
+  const target = lstat(dir) ? fs.realpathSync(dir) : dir;
+  if (inside(real, target) || inside(target, real)) throw new Error(`${pristine} and ${dir} are not separate folders; nothing was changed`);
+  if (lstat(dir) && !owned(dir, dir)) throw new Error(`${dir} exists and is not this tool's seed; nothing was deleted`);
+  // Copy first, beside the target; only a finished copy replaces it.
+  const staging = path.join(path.dirname(dir), `.${path.basename(dir)}.restoring-${process.pid}-${Date.now()}`);
+  if (lstat(staging)) throw new Error(`${staging} exists`);
+  try {
+    copyTree(pristine, staging);
+  } catch (error) {
+    fs.rmSync(staging, { recursive: true, force: true });
+    throw error;
   }
-  copyTree(`${dir}.pristine`, dir);
+  if (lstat(dir)) fs.rmSync(dir, { recursive: true, force: true });
+  fs.renameSync(staging, dir);
   return { dir, plan };
 }
 

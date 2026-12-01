@@ -2,6 +2,13 @@
 
 최신 macOS visible combined 측정(2026-11-10, HEAD1ebf8383)은 유휴441.58MiB만400MiB 기준을 초과했다. 최대746.36MiB·잔류증분33.34MiB·입력29.7ms·main/renderer long-task35.653/55ms는 이번 단회에서 기준 이내다. 진단 FAIL이며 전체G6/10회 반복 통과는 아니다. 시험 앱/임시 프로젝트는 정리했다. 유휴 예산은 사용자 승인으로512MiB로 변경했으며 과거 FAIL은 보존한다. Windows 후보076e23a0 추가CI 승인·실제 재검증 및 최종 통합·출시 검증이 남는다.
 
+### 2026-12-01 · by Claude Opus 5.5 (claude-opus-5-5) — PR #28 Codex 재검토(차단 1: 링크를 통한 삭제) 반영 (`orca/ade-read-latency-ledger`)
+재검토 `/private/tmp/elsecrew-pr28-rereview.EQOY0L/REVIEW-pr28-r2.md`(대상 913b4c28). Git 격리·I2·I3·경미는 해소, 영수증 전 재시도 거절은 base 동작으로 확인됐다. 남은 차단은 측정 도구가 링크를 따라가는 것이었다.
+
+- **원인**: 표식 확인이 폴더·표식 파일의 심볼릭 링크를 따라갔고, 복원은 원본이 별개의 실제 폴더인지 보지 않고 복사 전에 대상을 지웠다. 재현 셋: `.pristine`이 원본을 가리키는 링크면 원본 삭제 후 복사 ENOENT, 대상 안 표식이 다른 폴더 표식을 가리키는 링크면 표식을 만들지 않은 폴더의 `keep.txt` 삭제, `--make-seed`에 링크 경로를 주면 백업 대신 링크 복제.
+- **수정**(`scripts/m5-read-latency-bench.mjs`): 대상·원본·표식이 `lstat`로 링크면 거절(`refuseLink`, 표식은 실제 폴더 안의 실제 파일만 읽음). 대상과 원본의 실제 경로가 같거나 서로를 품으면 거절. 교체는 형제 임시 폴더로 복사가 끝난 뒤 기존 대상 삭제 → `rename`.
+- **시험**: `tests/m5-read-latency-bench.test.mts`에 재현 셋을 그대로 고정(`re-review 1~3`). 수정 전 스크립트로 돌리면 셋 모두 실패, 수정 후 9/9 통과. 표식 파일 링크 시험은 Windows에서 건너뛴다(파일 링크 권한). 복사 실패 시험은 넣지 못했다: `fs.cpSync`는 권한 오류에서 예외 대신 프로세스를 끝낸다(`libc++abi … filesystem_error`). 그때도 대상은 아직 지우기 전이라 남고, 남는 것은 임시 폴더뿐이다.
+
 ### 2026-12-01 · by Claude Opus 5.5 (claude-opus-5-5) — PR #28 Codex 검토(차단 2·중요 2·경미 1) 반영 (`orca/ade-read-latency-ledger`)
 검토 `/Users/wonseok-han/orca/workspaces/elsecrew/REVIEW-pr28.md`(대상 c20eb3f4). 제품 원장 경로에는 차단이 없었고, 차단 둘은 측정 도구에 있었다. 현행 설명은 architecture "엔진 루프와 실행 시작"의 합성 측정과 §2 "원장 쓰기 증분화".
 

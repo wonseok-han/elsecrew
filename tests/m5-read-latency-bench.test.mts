@@ -111,3 +111,42 @@ test("review I2: a run whose starts were refused, whose warm run ended or with t
   missing.rounds = [];
   assert.match(judgeReport(missing, plan).join(";"), /0 of 1 rounds/);
 });
+
+// PR #28 re-review: links never lead the tool to delete or copy someone else's folder.
+const dirLink = (target: string, link: string) => fs.symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
+
+test("re-review 1: a .pristine that is a link to the seed itself is refused and the seed is kept", () => {
+  const root = scratch();
+  const seed = madeSeed(root);
+  fs.writeFileSync(path.join(seed, "keep.txt"), "keep");
+  fs.rmSync(`${seed}.pristine`, { recursive: true });
+  dirLink(seed, `${seed}.pristine`);
+  assert.throws(() => restoreSeed(seed), /symbolic link; refused/);
+  assert.equal(fs.readFileSync(path.join(seed, "keep.txt"), "utf8"), "keep");
+  assert.ok(fs.existsSync(path.join(seed, "seed.json")));
+  fs.rmSync(root, { recursive: true });
+});
+
+test("re-review 2: a mark that is a link to another seed's mark does not make a folder deletable", { skip: process.platform === "win32" && "file links need extra rights on Windows" }, () => {
+  const root = scratch();
+  const seed = madeSeed(root);
+  fs.rmSync(seed, { recursive: true });
+  fs.mkdirSync(seed);
+  fs.writeFileSync(path.join(seed, "keep.txt"), "keep");
+  fs.symlinkSync(path.join(`${seed}.pristine`, SEED_MARK), path.join(seed, SEED_MARK));
+  assert.throws(() => restoreSeed(seed), /not this tool's seed; nothing was deleted/);
+  assert.equal(fs.readFileSync(path.join(seed, "keep.txt"), "utf8"), "keep");
+  fs.rmSync(root, { recursive: true });
+});
+
+test("re-review 3: --make-seed refuses a seed path that is a link, so no backup is a copy of a link", () => {
+  const root = scratch();
+  const real = path.join(root, "real");
+  fs.mkdirSync(real);
+  dirLink(real, path.join(root, "seed"));
+  assert.throws(() => prepareSeedTarget(path.join(root, "seed")), /symbolic link; refused/);
+  assert.throws(() => finishSeed(path.join(root, "seed")), /symbolic link; refused/);
+  assert.equal(fs.existsSync(path.join(root, "seed.pristine")), false);
+  assert.deepEqual(fs.readdirSync(real), []);
+  fs.rmSync(root, { recursive: true });
+});
