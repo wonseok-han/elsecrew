@@ -2,6 +2,14 @@
 
 최신 macOS visible combined 측정(2026-11-10, HEAD1ebf8383)은 유휴441.58MiB만400MiB 기준을 초과했다. 최대746.36MiB·잔류증분33.34MiB·입력29.7ms·main/renderer long-task35.653/55ms는 이번 단회에서 기준 이내다. 진단 FAIL이며 전체G6/10회 반복 통과는 아니다. 시험 앱/임시 프로젝트는 정리했다. 유휴 예산은 사용자 승인으로512MiB로 변경했으며 과거 FAIL은 보존한다. Windows 후보076e23a0 추가CI 승인·실제 재검증 및 최종 통합·출시 검증이 남는다.
 
+### 2026-12-01 · by Claude Opus 5.5 (claude-opus-5-5) — ADE 안정화 A 후속: 소유 미확인 그룹원 기록·불안정 시험 (`orca/ade-stab-a-followup`, 기준 feature/ade 99f05fd8)
+PR #25는 Codex 머지 가능 판정 뒤 `feature/ade`에 병합됐다(99f05fd8). 남은 두 가지만 다룬다.
+
+- **소유 미확인 그룹원(Codex 중요)**: 시작 시각 없는 리더의 그룹원만 남은 경우, 첫 복구는 신호를 피했지만 재확인(`#orphansAlive`)이 `#groupMembers`로 그 그룹원 PID를 일반 프로세스 기록에 넣어 저장했다. 다음 앱 시작은 기록된 PID를 이 작업의 것으로 보고 SIGKILL을 보냈다. 재확인도 `#unidentified`면 그룹원을 기록에 넣지 않고 번호로만 보호한다. 시험 `ADE stabilization A follow-up: members of a group whose owner cannot be told …`(관리자 두 번 시작: 신호 없음·기록에 그룹원 없음·보호 유지, 그룹이 사라지면 settled). 되돌리면 기록 단언이 실패하고, 그 단언을 빼면 두 번째 시작의 SIGKILL 단언이 실패한다(실제로 신호가 감을 확인).
+- **불안정 시험** `stuck_large_lines_release_their_slots_and_another_run_proceeds`: 막힌 줄 둘의 정지 시계는 마지막 데이터가 읽힌 때 기준이라 부하에 따라 어긋나고, 세 번째 실행은 먼저 풀린 자리 하나로 4프레임을 끝내 루프를 빠져나와 두 번째 거절 전에 단언했다(CI [true,false]). 두 조건(세 번째 4프레임, 막힌 줄 모두 거절)을 순서 없이 각각 끝까지 기다리게 바꿨다(시간 한도 30초는 멈춤 감지용). 로컬에서는 두 거절이 같은 순간(루프 시작 +300ms)이라 결정적 재현은 못 했다(인위적 간격 주입도 정지 시계를 어긋나게 하지 못함). 5회 반복 통과.
+- **검증**: `pnpm build`, `npm test` 1064/1064, `cargo test -p elsecrew-sidecar --lib -- provider_login_io` 18/18 ×5, `git diff --check`.
+- **다음 할 일**: PR CI·검토.
+
 ### 2026-12-01 · by Claude Opus 5.5 (claude-opus-5-5) — PR #25 5차 확인(시작 시각 없는 리더) 반영 (`orca/ade-stab-a-engine`)
 Codex 5차 확인(HEAD ed96c7e0): 4차 차단 3건·경미 1건 해소, 새 차단 1건(코디네이터 전달). 범위는 이 한 경로로 좁혔다.
 
