@@ -115,7 +115,11 @@ fn ledger_size(storage: &Storage) -> (u64, u64) {
 fn write_read_latency_seed() {
     let root = PathBuf::from(std::env::var_os("ELSECREW_READ_LATENCY_SEED").expect("ELSECREW_READ_LATENCY_SEED names an empty folder"));
     // The product keeps canonical paths (macOS `/tmp` is `/private/tmp`).
-    std::fs::create_dir_all(&root).unwrap();
+    // The bench creates the folder (it must not have existed); run alone,
+    // this makes a missing one without making any parent.
+    if !root.exists() {
+        std::fs::create_dir(&root).unwrap();
+    }
     let root = std::fs::canonicalize(&root).unwrap();
     let target_events = env_number("ELSECREW_READ_LATENCY_EVENTS", 8_666) as u64;
     let target_bytes = env_number("ELSECREW_READ_LATENCY_BYTES", 46_000_000) as u64;

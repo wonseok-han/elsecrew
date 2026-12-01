@@ -12,22 +12,24 @@
 // development app's size (8,666 events, 46 MB payload by default), written by
 // the Rust seed test `read_latency_seed::write_read_latency_seed`.
 //
-//   node scripts/m5-read-latency-bench.mjs --make-seed <dir>
-//   node scripts/m5-read-latency-bench.mjs --seed <dir> --engine <elsecrew-sidecar> --out <result.json> [--label <name>] [--tick-ms 1000]
+//   node scripts/m5-read-latency-bench.mjs --engine <elsecrew-sidecar> --out <result.json> [--label <name>] [--tick-ms 1000]
+//   node scripts/m5-read-latency-bench.mjs --make-seed <new folder>    (a seed to look at, not used by runs)
 //
 // The engine must accept `--stdio-agent-fixture paced-long-stream-read-only`: a debug
-// build, or a release build with `--features qa-output-fixtures`. Each run
-// restores the seed from its pristine copy (`<dir>.pristine`) at the same
-// path (the ledger holds absolute folder paths), so every run starts alike.
-// Only the engine this script starts is ever stopped (by its own PID).
+// build, or a release build with `--features qa-output-fixtures`. Only the
+// engine this script starts is ever stopped (by its own PID).
 //
-// Folders (PR #28 review B1): `--make-seed` takes only an empty or missing
-// folder and refuses an existing `<dir>.pristine`; it marks both with
-// `SEED_MARK`. A run reads and checks the marked pristine seed first and
-// replaces `<dir>` only when `<dir>` carries the same mark, so nothing the
-// tool did not make is ever deleted. Paths are canonical (macOS `/tmp` is
-// `/private/tmp`), as the ledger stores them. The seed's processes get no
-// inherited `GIT_*` variables (review B2).
+// Folders (PR #28 reviews B1, r2, r3): a run never deletes or overwrites a
+// path it was given. Each run makes its own work folder with
+// `fs.mkdtempSync` and writes a fresh seed inside it (the ledger holds
+// absolute folder paths, so a seed cannot be copied elsewhere and still point
+// at its own folders); at the end it deletes that folder only. The seed
+// generator takes only a path that does not exist and creates it without
+// `recursive`; the mark and the result files are created with O_CREAT|O_EXCL
+// (and O_NOFOLLOW where the platform has it), so an existing file or a link
+// planted meanwhile makes it fail instead of writing through it. Seeds of the
+// same size are alike from run to run (same counts and payload sizes; IDs
+// differ). The seed's processes get no inherited `GIT_*` variables (review B2).
 //
 // A run that did not hold its load (a start refused, the warm run gone, too
 // few samples) ends with exit code 1 (review I2); `report.problems` says why.
@@ -60,99 +62,63 @@ const summary = values => ({ n: values.length, p50: percentile(values, 50), p95:
 export const SEED_MARK = ".elsecrew-read-latency-seed";
 export const OPEN_LOOP_MIN_SAMPLES = 5;
 
-/** The folder as the ledger will store it: its parent resolved (`/tmp` → `/private/tmp`). */
-export function canonicalTarget(dir) {
-  const absolute = path.resolve(dir);
-  return path.join(fs.realpathSync(path.dirname(absolute)), path.basename(absolute));
-}
-
 /** The environment for the seed's processes, without any `GIT_*` variable. */
 export function seedChildEnv(env) {
   return Object.fromEntries(Object.entries(env).filter(([name]) => !name.toUpperCase().startsWith("GIT_")));
 }
 
-const lstat = p => { try { return fs.lstatSync(p); } catch { return null; } };
-/** Refuses a symbolic link (or junction) anywhere the tool reads, copies or deletes (PR #28 re-review). */
-function refuseLink(p, what) {
-  if (lstat(p)?.isSymbolicLink()) throw new Error(`${p} (${what}) is a symbolic link; refused, nothing was changed`);
-}
-/** The mark of a real folder, read only from a real file in it. */
-const markOf = folder => {
-  const mark = path.join(folder, SEED_MARK);
-  if (!lstat(folder)?.isDirectory() || !lstat(mark)?.isFile()) return null;
-  try { return JSON.parse(fs.readFileSync(mark, "utf8")); } catch { return null; }
-};
-const owned = (folder, seed) => markOf(folder)?.tool === "m5-read-latency-bench" && markOf(folder)?.seed === seed;
-
-/** Checks a target for `--make-seed`; throws before anything is touched. */
-export function prepareSeedTarget(dir) {
-  dir = canonicalTarget(dir);
-  refuseLink(dir, "seed");
-  if (lstat(dir) && (!lstat(dir).isDirectory() || fs.readdirSync(dir).length)) throw new Error(`${dir} must be empty or missing`);
-  if (lstat(`${dir}.pristine`)) throw new Error(`${dir}.pristine exists; remove it yourself if it is an old seed`);
-  fs.mkdirSync(dir, { recursive: true });
-  return dir;
+/** Creates `file` with `text`; fails if anything (a file, a link) is there already. */
+export function writeNew(file, text) {
+  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0);
+  const fd = fs.openSync(file, flags, 0o644);
+  try { fs.writeSync(fd, text); } finally { fs.closeSync(fd); }
 }
 
-/** A whole folder copied to a new path (links kept as links, nothing overwritten). */
-function copyTree(from, to) {
-  fs.cpSync(from, to, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true, preserveTimestamps: true });
+/**
+ * Creates the seed folder: `dir` must not exist (its parent must). Returns its
+ * canonical path, as the ledger will store it (macOS `/tmp` is `/private/tmp`).
+ */
+export function createSeedFolder(dir) {
+  const absolute = path.resolve(dir);
+  fs.mkdirSync(absolute);
+  return path.join(fs.realpathSync(path.dirname(absolute)), path.basename(absolute));
 }
 
-/** Marks a freshly written seed and keeps its pristine copy. */
-export function finishSeed(dir) {
-  refuseLink(dir, "seed");
-  if (lstat(`${dir}.pristine`)) throw new Error(`${dir}.pristine exists`);
-  fs.writeFileSync(path.join(dir, SEED_MARK), JSON.stringify({ tool: "m5-read-latency-bench", seed: dir }));
-  copyTree(dir, `${dir}.pristine`);
-}
-
-function makeSeed(dir) {
-  dir = prepareSeedTarget(dir);
+/** Writes a seed into the new folder `dir` (the Rust seed test) and marks it. */
+export function generateSeed(dir) {
   execFileSync("cargo", ["test", "--release", "-p", "elsecrew-sidecar", "--lib", "read_latency_seed", "--", "--ignored", "--exact", "read_latency_seed::write_read_latency_seed", "--nocapture"], {
     cwd: repoRoot, stdio: "inherit",
     env: { ...seedChildEnv(process.env), ELSECREW_READ_LATENCY_SEED: dir, CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS || "4", RUST_TEST_THREADS: "1" },
   });
-  finishSeed(dir);
-  console.log(JSON.stringify({ seed: dir, ...readPristine(dir).ledger }));
+  writeNew(path.join(dir, SEED_MARK), JSON.stringify({ tool: "m5-read-latency-bench", seed: dir }));
+  return readPlan(dir);
 }
 
-/** The checked plan of a marked pristine seed; throws if it is not one. */
-export function readPristine(dir) {
-  const pristine = `${dir}.pristine`;
-  refuseLink(pristine, "pristine seed");
-  if (!owned(pristine, dir)) throw new Error(`${pristine} is not a seed this tool made for ${dir} (run --make-seed first)`);
-  const plan = JSON.parse(fs.readFileSync(path.join(pristine, "seed.json"), "utf8"));
+function makeSeed(dir) {
+  dir = createSeedFolder(dir);
+  console.log(JSON.stringify({ seed: dir, ...generateSeed(dir).ledger }));
+}
+
+/** The checked plan of a seed. */
+export function readPlan(dir) {
+  const plan = JSON.parse(fs.readFileSync(path.join(dir, "seed.json"), "utf8"));
   if (plan.schema !== 1 || !Number.isInteger(plan.rounds) || plan.rounds < 1 || !Array.isArray(plan.tasks) || plan.tasks.length !== plan.rounds * 5) {
-    throw new Error(`${pristine}/seed.json is not a read-latency seed plan`);
+    throw new Error(`${dir}/seed.json is not a read-latency seed plan`);
   }
   return plan;
 }
 
-/** Puts the pristine seed back at `dir`. Deletes `dir` only when it is this tool's seed for `dir`. */
-export function restoreSeed(dir) {
-  dir = canonicalTarget(dir);
-  const pristine = `${dir}.pristine`;
-  refuseLink(dir, "seed");
-  const plan = readPristine(dir);
-  // Two separate real folders, neither inside the other.
-  const real = fs.realpathSync(pristine);
-  const inside = (a, b) => a === b || a.startsWith(b + path.sep);
-  const target = lstat(dir) ? fs.realpathSync(dir) : dir;
-  if (inside(real, target) || inside(target, real)) throw new Error(`${pristine} and ${dir} are not separate folders; nothing was changed`);
-  if (lstat(dir) && !owned(dir, dir)) throw new Error(`${dir} exists and is not this tool's seed; nothing was deleted`);
-  // Copy first, beside the target; only a finished copy replaces it.
-  const staging = path.join(path.dirname(dir), `.${path.basename(dir)}.restoring-${process.pid}-${Date.now()}`);
-  if (lstat(staging)) throw new Error(`${staging} exists`);
+/**
+ * Runs `action(work)` in a work folder this process makes with `mkdtemp`
+ * (canonical path) and then deletes that folder, and only it.
+ */
+export async function inWorkFolder(action, parent = os.tmpdir()) {
+  const work = fs.realpathSync(fs.mkdtempSync(path.join(parent, "elsecrew-read-latency-")));
   try {
-    copyTree(pristine, staging);
-  } catch (error) {
-    fs.rmSync(staging, { recursive: true, force: true });
-    throw error;
+    return await action(work);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
   }
-  if (lstat(dir)) fs.rmSync(dir, { recursive: true, force: true });
-  fs.renameSync(staging, dir);
-  return { dir, plan };
 }
 
 /** Why a run does not count (empty when it does). */
@@ -226,12 +192,30 @@ async function waitFor(check, label, ms) {
   }
 }
 
-async function bench({ seed: target, binary, out, label }) {
-  const { dir: seed, plan } = restoreSeed(target);
-  const timingLog = path.join(path.dirname(path.resolve(out)), `${path.basename(out, ".json")}-timing.jsonl`);
-  fs.rmSync(timingLog, { force: true });
+/** The result files of a run: both must not exist yet (nothing is overwritten). */
+export function resultFiles(out) {
+  out = path.resolve(out);
+  const timing = path.join(path.dirname(out), `${path.basename(out, ".json")}-timing.jsonl`);
+  for (const file of [out, timing]) if (fs.lstatSync(file, { throwIfNoEntry: false })) throw new Error(`${file} exists; choose a new --out`);
+  return { out, timing };
+}
+
+async function bench({ binary, out: target, label, makeSeed: make = generateSeed }) {
+  const files = resultFiles(target);
+  return inWorkFolder(async work => {
+    const seed = createSeedFolder(path.join(work, "seed"));
+    const plan = make(seed);
+    const report = await measure({ seed, plan, binary, label, timingLog: path.join(work, "timing.jsonl") });
+    writeNew(files.out, JSON.stringify(report, null, 2));
+    if (fs.existsSync(path.join(work, "timing.jsonl"))) writeNew(files.timing, fs.readFileSync(path.join(work, "timing.jsonl"), "utf8"));
+    console.log(JSON.stringify({ label, status: report.status, problems: report.problems, error: report.error?.slice(0, 300), summary: report.summary }, null, 2));
+    return report;
+  });
+}
+
+async function measure({ seed, plan, binary, label, timingLog }) {
   const home = path.join(seed, "home");
-  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(home);
   // A fixed environment: nothing inherited (no `GIT_*` either).
   const env = { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: home, TMPDIR: os.tmpdir(), ELSECREW_SIDECAR_TIMING_LOG: timingLog };
   const engine = new Engine(path.resolve(binary), path.join(seed, "engine"), env);
@@ -341,8 +325,6 @@ async function bench({ seed: target, binary, out, label }) {
   report.summary = summarize(report);
   report.problems = judgeReport(report, plan);
   if (report.status === "DONE" && report.problems.length) report.status = "INCOMPLETE";
-  fs.writeFileSync(out, JSON.stringify(report, null, 2));
-  console.log(JSON.stringify({ label, status: report.status, problems: report.problems, error: report.error?.slice(0, 300), summary: report.summary }, null, 2));
   return report;
 }
 
@@ -400,12 +382,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const seedTarget = option("--make-seed");
   if (seedTarget) makeSeed(seedTarget);
   else {
-    const seed = option("--seed"), binary = option("--engine"), out = option("--out");
-    if (!seed || !binary || !out) {
-      console.error("usage: --make-seed <dir> | --seed <dir> --engine <binary> --out <file> [--label <name>]");
+    const binary = option("--engine"), out = option("--out");
+    if (!binary || !out) {
+      console.error("usage: --engine <binary> --out <new file> [--label <name>] [--tick-ms 1000] | --make-seed <new folder>");
       process.exit(2);
     }
-    const report = await bench({ seed, binary, out, label: option("--label") ?? path.basename(out, ".json") });
+    const report = await bench({ binary, out, label: option("--label") ?? path.basename(out, ".json") });
     process.exit(report.status === "DONE" ? 0 : 1);
   }
 }
