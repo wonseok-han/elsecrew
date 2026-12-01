@@ -4,7 +4,7 @@
 use crate::SidecarError;
 use elsecrew_core::provider::vendor_observation::codex_login::LoginRequest;
 use elsecrew_core::provider::oversized_line::{
-    reduce_oversized_line, OversizedLinePolicy, PROVIDER_SESSION_LINE_RAW_MAX_BYTES,
+    reduce_oversized_line, OversizedLinePolicy, OversizedLineStream, PROVIDER_SESSION_LINE_RAW_MAX_BYTES,
     PROVIDER_SESSION_STREAM_MAX_BYTES,
 };
 use elsecrew_core::provider::{
@@ -27,7 +27,16 @@ use std::time::{Duration, Instant};
 /// progress (64 KiB), its parsed tree (string bytes up to the raw size, at most
 /// `PROVIDER_SESSION_LINE_MAX_VALUES` values) and a 128 KiB result, so about
 /// 24 MiB per slot at worst, 48 MiB for both. Every other connection holds at
-/// most the 128 KiB bound plus one read (192 KiB) before it must wait.
+/// most the 128 KiB bound plus one byte before it must wait.
+/// A line past 8 MiB streams instead (`OversizedLineStream`). Computed bound
+/// per slot, not measured (PR #25 review M1): at the switch the held 8 MiB
+/// (and one read) is fed while the skeleton grows (≤ 10 MiB, checked before
+/// it grows), then dropped; long strings keep summaries (≤ 4,096 with a
+/// 260-byte prefix, the rest a few counters, ≤ 64K values); at the end the
+/// skeleton is parsed (its strings ≤ 10 MiB plus at most 64K values). So
+/// roughly 8 MiB passing plus 10 + 4 + 15 MiB, about 37 MiB per slot and
+/// 74 MiB for both; the raw line may be 64 MiB and the connection 256 MiB in
+/// all, but neither is held.
 pub(crate) const LARGE_LINE_SLOTS: usize = 2;
 static LARGE_LINES_HELD: AtomicUsize = AtomicUsize::new(0);
 #[cfg(test)]
@@ -92,6 +101,7 @@ struct HeldLine {
     _slot: LargeLineSlot,
     since: Instant,
     progress: Instant,
+    /// Bytes received on the connection when the line last grew.
     len: usize,
 }
 
@@ -145,8 +155,12 @@ pub(crate) struct LoginIo {
     /// How much of `pending` is already known to hold no newline, so a long
     /// line is scanned once rather than again on every read.
     scanned: usize,
-    /// Held while `pending` is over the observation line bound.
+    /// Held while `pending` is over the observation line bound (or a line
+    /// streams, below).
     large_line: Option<HeldLine>,
+    /// A session line past `PROVIDER_SESSION_LINE_RAW_MAX_BYTES`, read on
+    /// without being held (ADE stabilization A; `OversizedLineStream`).
+    streaming: Option<OversizedLineStream>,
     /// Since when this connection has waited for a slot.
     slot_wait: Option<Instant>,
     limits: LargeLineLimits,
@@ -283,6 +297,7 @@ impl LoginIo {
     fn drop_pending(&mut self) {
         self.pending = Vec::new();
         self.scanned = 0;
+        self.streaming = None;
         self.large_line = None;
         self.slot_wait = None;
     }
@@ -433,6 +448,7 @@ impl LoginIo {
             session_lines: None,
             scanned: 0,
             large_line: None,
+            streaming: None,
             slot_wait: None,
             limits: LARGE_LINE_LIMITS,
         })
@@ -650,12 +666,44 @@ impl LoginIo {
             } else {
                 PROVIDER_OBSERVATION_LINE_MAX_BYTES
             };
-            let found = self.pending[self.scanned..].iter().position(|byte| *byte == b'\n');
+            if let Some(stream) = self.streaming.as_mut() {
+                // A streamed line: feed what arrived, up to its newline.
+                let newline = self.pending.iter().position(|byte| *byte == b'\n');
+                let take = newline.unwrap_or(self.pending.len());
+                stream.feed(&self.pending[..take]).map_err(|refusal| refuse_line(true, refusal.as_str()))?;
+                let rest = match newline {
+                    Some(end) => self.pending.split_off(end + 1),
+                    None => Vec::new(),
+                };
+                self.pending = rest;
+                self.scanned = 0;
+                if newline.is_some() {
+                    let stream = self.streaming.take().ok_or_else(failure)?;
+                    if self.pending.len() <= PROVIDER_OBSERVATION_LINE_MAX_BYTES {
+                        self.large_line = None;
+                    }
+                    return stream.finish().map(Some).map_err(|refusal| refuse_line(true, refusal.as_str()));
+                }
+            }
+            let found = if self.streaming.is_some() { None } else { self.pending[self.scanned..].iter().position(|byte| *byte == b'\n') };
             if let Some(offset) = found {
                 let end = self.scanned + offset;
                 self.scanned = 0;
-                if end == 0 || end > line_limit {
+                if end == 0 {
                     return Err(refuse_line(self.session_lines.is_some(), "over the session line bound"));
+                }
+                if end > line_limit {
+                    // One read brought the rest of a line past the session
+                    // bound with its newline: stream it, as below.
+                    let policy = self.session_lines.ok_or_else(|| refuse_line(false, "over the line bound"))?;
+                    let mut stream = OversizedLineStream::new(policy);
+                    stream.feed(&self.pending[..end]).map_err(|refusal| refuse_line(true, refusal.as_str()))?;
+                    let rest = self.pending.split_off(end + 1);
+                    self.pending = rest;
+                    if self.pending.len() <= PROVIDER_OBSERVATION_LINE_MAX_BYTES {
+                        self.large_line = None;
+                    }
+                    return stream.finish().map(Some).map_err(|refusal| refuse_line(true, refusal.as_str()));
                 }
                 // Take the line without copying it; only what follows is moved.
                 let rest = self.pending.split_off(end + 1);
@@ -674,20 +722,30 @@ impl LoginIo {
                     .map_err(|_| failure());
             }
             self.scanned = self.pending.len();
-            if self.pending.len() > line_limit {
-                return Err(refuse_line(self.session_lines.is_some(), "over the session line bound"));
+            if self.pending.len() > line_limit && self.streaming.is_none() {
+                // A session line past 8 MiB is read on without being held
+                // (ADE stabilization A); any other exchange still fails.
+                let policy = self.session_lines.ok_or_else(|| refuse_line(false, "over the line bound"))?;
+                let mut stream = OversizedLineStream::new(policy);
+                stream.feed(&self.pending).map_err(|refusal| refuse_line(true, refusal.as_str()))?;
+                self.pending = Vec::new();
+                self.scanned = 0;
+                self.streaming = Some(stream);
             }
             // Past the observation bound a line needs one of the process-wide
-            // slots; without one, read nothing more until a slot is free.
+            // slots; without one, read nothing more until a slot is free. The
+            // bound is on the line's body: `bound` bytes and no newline yet
+            // may still be a normal line, so the slot is needed only once a
+            // byte past the bound arrived without its newline (PR #24 review I1).
             if self.session_lines.is_some()
-                && self.pending.len() >= PROVIDER_OBSERVATION_LINE_MAX_BYTES
+                && self.pending.len() > PROVIDER_OBSERVATION_LINE_MAX_BYTES
                 && self.large_line.is_none()
             {
                 match LargeLineSlot::try_take() {
                     Some(slot) => {
                         let now = Instant::now();
                         self.slot_wait = None;
-                        self.large_line = Some(HeldLine { _slot: slot, since: now, progress: now, len: self.pending.len() });
+                        self.large_line = Some(HeldLine { _slot: slot, since: now, progress: now, len: self.received });
                     }
                     None => {
                         let since = *self.slot_wait.get_or_insert_with(Instant::now);
@@ -701,7 +759,16 @@ impl LoginIo {
             // A session reads larger pieces so a multi-megabyte line arrives in
             // a few polls; other exchanges keep the small read.
             let mut chunk = [0u8; 64 * 1024];
-            let size = if self.session_lines.is_some() { chunk.len() } else { 4096 };
+            let mut size = if self.session_lines.is_some() { chunk.len() } else { 4096 };
+            // Without a slot a read stops one byte past the observation bound
+            // (enough to see the newline of a line exactly at the bound): the
+            // check above must see any longer line. A short read (a busy
+            // machine) once left 120 KiB here, and the next 64 KiB read
+            // finished a 150 KiB line that was then parsed without a slot
+            // (flaky `a_session_waiting_too_long_for_a_slot_fails_alone`).
+            if self.session_lines.is_some() && self.large_line.is_none() && self.pending.len() <= PROVIDER_OBSERVATION_LINE_MAX_BYTES {
+                size = size.min(PROVIDER_OBSERVATION_LINE_MAX_BYTES + 1 - self.pending.len());
+            }
             match self.output.read(&mut chunk[..size]) {
                 Ok(0) => return Err(failure()), // including partial-frame EOF
                 Ok(count) => {
@@ -711,8 +778,8 @@ impl LoginIo {
                     }
                     self.pending.extend_from_slice(&chunk[..count]);
                     if let Some(held) = self.large_line.as_mut() {
-                        if self.pending.len() > held.len {
-                            held.len = self.pending.len();
+                        if self.received > held.len {
+                            held.len = self.received;
                             held.progress = Instant::now();
                         }
                         if held.since.elapsed() > self.limits.hold {
@@ -959,7 +1026,7 @@ mod tests {
 
     /// Review I1: several sessions send large lines at the same time. At most
     /// `LARGE_LINE_SLOTS` connections in the process hold one; the others read
-    /// nothing past the observation bound plus one read until a slot is free,
+    /// nothing past the observation bound plus one byte until a slot is free,
     /// and every session still gets every line.
     #[test]
     fn concurrent_large_lines_share_the_process_wide_slots() {
@@ -984,7 +1051,7 @@ mod tests {
                     frames[index] += 1;
                 }
                 if io.large_line.is_none() {
-                    assert!(io.pending.len() <= PROVIDER_OBSERVATION_LINE_MAX_BYTES + 64 * 1024,
+                    assert!(io.pending.len() <= PROVIDER_OBSERVATION_LINE_MAX_BYTES + 1,
                         "a connection without a slot buffered {} bytes", io.pending.len());
                 }
             }
@@ -1052,20 +1119,24 @@ mod tests {
         let started = Instant::now();
         let mut frames = 0;
         let mut refused = [false; LARGE_LINE_SLOTS];
-        while frames < 4 {
-            assert!(started.elapsed() < Duration::from_secs(5), "the third run did not proceed ({frames} frames)");
+        // Each condition is waited for on its own (no order between them):
+        // the stuck lines reached their slots one after the other, so their
+        // stall clocks differ, and the third run may finish on the first
+        // freed slot before the second stuck line is refused. The bound only
+        // catches a hang; it decides nothing.
+        while frames < 4 || refused != [true; LARGE_LINE_SLOTS] {
+            assert!(started.elapsed() < Duration::from_secs(30), "stuck {refused:?}, third run {frames} frames");
             for (index, io) in stuck.iter_mut().enumerate() {
                 if !refused[index] && io.poll_observed(&cancel, &mut || Ok(())).is_err() {
                     refused[index] = true;
                     assert!(io.large_line.is_none(), "a refused line returns its slot");
                 }
             }
-            if third.poll_observed(&cancel, &mut || Ok(())).unwrap().is_some() {
+            if frames < 4 && third.poll_observed(&cancel, &mut || Ok(())).unwrap().is_some() {
                 frames += 1;
             }
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert_eq!(refused, [true; LARGE_LINE_SLOTS], "both stuck lines were refused");
         assert!(!third.failed && third.large_line.is_none());
         assert_eq!(LARGE_LINES_HELD.load(Ordering::Acquire), 0);
     }
@@ -1086,7 +1157,7 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(5), "the waiter never gave up");
             match waiter.poll_observed(&cancel, &mut || Ok(())) {
                 Ok(None) => {
-                    assert!(waiter.pending.len() <= PROVIDER_OBSERVATION_LINE_MAX_BYTES + 64 * 1024);
+                    assert!(waiter.pending.len() <= PROVIDER_OBSERVATION_LINE_MAX_BYTES + 1);
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 Ok(Some(_)) => panic!("the waiter got a line without a slot"),
@@ -1100,6 +1171,103 @@ mod tests {
             assert!(io.large_line.is_some() && !io.failed);
         }
         drop(stuck);
+        assert_eq!(LARGE_LINES_HELD.load(Ordering::Acquire), 0);
+    }
+
+    /// Polls a session with both slots taken until its line arrives (Some),
+    /// or it waits for a slot past `settled` (None), or it fails (Err). While
+    /// it waits it never holds more than the bound plus one byte.
+    fn poll_without_slots(io: &mut LoginIo, settled: Duration) -> Result<Option<BoundedObservation>, (Duration, Duration)> {
+        let cancel = AtomicBool::new(false);
+        let started = Instant::now();
+        let mut waiting_since = None;
+        loop {
+            assert!(started.elapsed() < Duration::from_secs(20), "the session neither ended nor waited");
+            match io.poll_observed(&cancel, &mut || Ok(())) {
+                Ok(Some(line)) => return Ok(Some(line)),
+                Ok(None) => {
+                    assert!(io.large_line.is_none(), "a slot was taken while both were held");
+                    assert!(io.pending.len() <= PROVIDER_OBSERVATION_LINE_MAX_BYTES + 1, "read {} bytes without a slot", io.pending.len());
+                    if io.slot_wait.is_some() {
+                        let since = *waiting_since.get_or_insert_with(Instant::now);
+                        if since.elapsed() >= settled { return Ok(None); }
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(_) => return Err((started.elapsed(), waiting_since.map_or(Duration::ZERO, |since| since.elapsed()))),
+            }
+        }
+    }
+
+    /// PR #24 review I1: the bound is on a line's body. With both slots
+    /// taken, a body of exactly 128 KiB (and one byte less) arrives as a
+    /// normal line; one byte more waits for a slot.
+    #[test]
+    fn a_line_at_the_bound_needs_no_slot_and_one_byte_more_does() {
+        let _slots = LARGE_LINE_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let held: Vec<_> = (0..LARGE_LINE_SLOTS).map(|_| LargeLineSlot::try_take().unwrap()).collect();
+        for body in [PROVIDER_OBSERVATION_LINE_MAX_BYTES - 1, PROVIDER_OBSERVATION_LINE_MAX_BYTES, PROVIDER_OBSERVATION_LINE_MAX_BYTES + 1] {
+            let script = format!("head -c {body} /dev/zero | tr '\\0' A; printf '\\n'; read hold");
+            let mut child = fixture(Some(&script));
+            let mut io = LoginIo::attach(&mut child.0).unwrap();
+            io.admit_session_lines(OversizedLinePolicy::ClaudeStreamJson).unwrap();
+            io.set_large_line_limits(Duration::from_secs(30), Duration::from_secs(10), Duration::from_secs(30));
+            match poll_without_slots(&mut io, Duration::from_millis(300)) {
+                Ok(Some(line)) => {
+                    assert!(body <= PROVIDER_OBSERVATION_LINE_MAX_BYTES, "{body}: a line over the bound came without a slot");
+                    assert_eq!(line.byte_len(), body + 1, "{body}");
+                }
+                Ok(None) => {
+                    assert_eq!(body, PROVIDER_OBSERVATION_LINE_MAX_BYTES + 1, "{body}: a line within the bound waited for a slot");
+                    assert_eq!(io.pending.len(), PROVIDER_OBSERVATION_LINE_MAX_BYTES + 1);
+                }
+                Err(_) => panic!("{body}: the session failed"),
+            }
+        }
+        drop(held);
+        assert_eq!(LARGE_LINES_HELD.load(Ordering::Acquire), 0);
+    }
+
+    /// ADE stabilization B: 120 KiB of a line arrive first, then the rest at
+    /// once. A read that crossed the bound used to finish the line there and
+    /// hand it over without a slot; now the read stops past the bound, the
+    /// slot check sees the line, and with no slot free the line waits its
+    /// full wait and then fails alone. The provider writes the rest only
+    /// once the test drained the first part (no fixed delays, PR #24 M1).
+    #[test]
+    fn a_line_that_crosses_the_bound_in_one_read_still_needs_a_slot() {
+        let _slots = LARGE_LINE_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let held: Vec<_> = (0..LARGE_LINE_SLOTS).map(|_| LargeLineSlot::try_take().unwrap()).collect();
+        let cancel = AtomicBool::new(false);
+        let temp = tempfile::tempdir().unwrap();
+        let go = temp.path().join("go");
+        let script = format!(
+            "printf '{{\"type\":\"user\",\"pad\":\"'; head -c 122880 /dev/zero | tr '\\0' A; \
+             while [ ! -e '{}' ]; do /bin/sleep 0.01; done; \
+             head -c 30000 /dev/zero | tr '\\0' A; printf '\"}}\\n'; read hold",
+            go.display()
+        );
+        let mut child = fixture(Some(&script));
+        let mut io = LoginIo::attach(&mut child.0).unwrap();
+        io.admit_session_lines(OversizedLinePolicy::ClaudeStreamJson).unwrap();
+        let wait = Duration::from_millis(300);
+        io.set_large_line_limits(Duration::from_secs(30), Duration::from_secs(10), wait);
+        let first = "{\"type\":\"user\",\"pad\":\"".len() + 122880;
+        let started = Instant::now();
+        while io.pending.len() < first {
+            assert!(started.elapsed() < Duration::from_secs(20), "the first part never arrived");
+            assert!(io.poll_observed(&cancel, &mut || Ok(())).unwrap().is_none());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(io.pending.len(), first);
+        std::fs::write(&go, b"").unwrap();
+        match poll_without_slots(&mut io, Duration::from_secs(60)) {
+            Ok(_) => panic!("a line over the bound was handed over without a slot"),
+            // It failed because its slot wait ran out, not for another reason.
+            Err((_, waited)) => assert!(waited >= wait, "failed after waiting {waited:?}"),
+        }
+        assert!(io.failed && io.large_line.is_none());
+        drop(held);
         assert_eq!(LARGE_LINES_HELD.load(Ordering::Acquire), 0);
     }
 
@@ -1199,6 +1367,40 @@ mod tests {
         let mut io = LoginIo::attach(&mut child.0).unwrap();
         assert!(io.receive(Duration::from_secs(5), &cancel).is_err());
         assert!(io.failed);
+    }
+
+    /// ADE stabilization A: lines past the 8 MiB session bound no longer end
+    /// the session. A 20 MiB image result streams through shortened, a 12 MiB
+    /// permission request arrives withheld (it can only be declined), and the
+    /// next ordinary frame still reads; nothing of the long text is held.
+    #[test]
+    fn a_session_streams_lines_past_the_session_bound_and_keeps_going() {
+        let _slots = LARGE_LINE_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let cancel = AtomicBool::new(false);
+        let script = "printf '{\"type\":\"user\",\"uuid\":\"big\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_9\",\"content\":[{\"type\":\"image\",\"source\":{\"data\":\"'; \
+            head -c 20971520 /dev/zero | tr '\\0' A; printf '\"}}]}]}}\\n'; \
+            printf '{\"type\":\"control_request\",\"request_id\":\"r9\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Write\",\"tool_use_id\":\"t9\",\"input\":{\"file_path\":\"big.txt\",\"content\":\"'; \
+            head -c 12582912 /dev/zero | tr '\\0' w; printf '\"}}}\\n'; \
+            printf '{\"type\":\"user\",\"uuid\":\"last\"}\\n'; read hold";
+        let mut child = fixture(Some(script));
+        let mut io = LoginIo::attach(&mut child.0).unwrap();
+        io.admit_session_lines(OversizedLinePolicy::ClaudeStreamJson).unwrap();
+        let image = io.receive(Duration::from_secs(20), &cancel).unwrap();
+        assert!(image.byte_len() < 2048 && !image.withheld(), "shortened to {} bytes", image.byte_len());
+        let mut projection = elsecrew_core::provider::vendor_observation::claude_events::SessionProjection::new("s").unwrap();
+        assert!(projection.project(&image).is_ok());
+        assert!(io.pending.len() <= 64 * 1024, "the long line was not held: {}", io.pending.capacity());
+        let request = io.receive(Duration::from_secs(20), &cancel).unwrap();
+        assert!(request.withheld() && request.byte_len() < 1024);
+        let last = io.receive(Duration::from_secs(5), &cancel).unwrap();
+        assert_eq!(last.byte_len(), b"{\"type\":\"user\",\"uuid\":\"last\"}\n".len());
+        assert!(io.received > 32 * 1024 * 1024);
+        assert!(!io.failed && io.large_line.is_none() && io.streaming.is_none());
+        assert_eq!(LARGE_LINES_HELD.load(Ordering::Acquire), 0, "the slot was returned");
+        // Outside a session the same line still fails.
+        let mut child = fixture(Some("head -c 9000000 /dev/zero | tr '\\0' x; printf '\\n'; read hold"));
+        let mut io = LoginIo::attach(&mut child.0).unwrap();
+        assert!(io.receive(Duration::from_secs(5), &cancel).is_err());
     }
 
     #[test]

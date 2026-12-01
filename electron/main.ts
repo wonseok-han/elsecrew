@@ -148,6 +148,7 @@ const previewBuildManager = createPreviewBuildManager({
     return (await dialog.showMessageBox(window, { type: "question", noLink: true, defaultId: 0, cancelId: 0, ...box })).response;
   },
   korean: () => app.getLocale().toLowerCase().startsWith("ko"),
+  canAsk: () => !!mainWindow && !mainWindow.isDestroyed(),
   dataDirectory: () => m5DataDirectory(),
   hiddenFolders: () => [m5DataDirectory(), app.getPath("userData")],
   log: (label) => console.info(`m5: ${label}`),
@@ -464,7 +465,9 @@ function startSidecar(): SidecarClientV1 {
       { event: head, streamId: event.streamId, seq: event.seq }));
   });
   watchEngineFailure(client);
-  void client.start().catch(() => {
+  // A build release the stopped engine never received is sent again: the
+  // new engine restored that hold (ADE stabilization A).
+  void client.start().then(() => { if (client === sidecar) previewBuildManager.engineReady(); }).catch(() => {
     // getSystemStatus exposes a structured unavailable state. A failure after
     // the engine once worked is restarted by `watchEngineFailure`.
   });
@@ -663,6 +666,11 @@ function registerIpcHandlers(): void {
         detail: `${ko ? "공식 배포 경로로 설치하고, 아래 폴더의 기존 명령이 바뀔 수 있어요. 셸 설정 파일은 바꾸지 않아요." : "It installs from the official source; the existing commands in these folders may change. Shell settings files are not changed."}\n\n${plan.writeDirectories.join("\n")}`,
         buttons: ko ? ["취소", "설치·업데이트"] : ["Cancel", "Install or update"], defaultId: 0, cancelId: 0 });
       if (answer.response !== 1) return current;
+      // The page may have prepared again while the box was open: this yes
+      // was for the plan shown, not for one that replaced it. Return what
+      // awaits consent now, untouched (PR #14 re-review).
+      const after = validateInstallStatus(await sidecar.install({ action: "status" }));
+      if (after.state !== "awaitingConsent" || after.plan?.planId !== plan.planId || after.plan.provider !== plan.provider) return after;
     }
     return validateInstallStatus(await sidecar.install(request));
   }));
