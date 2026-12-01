@@ -253,7 +253,15 @@ impl Sidecar {
     /// `pending`: holds whose reserve main sent but has no answer for (PR #25
     /// re-review B1). One already held here stays; one not held is not made,
     /// so a reserve refused before or after this list never leaves a hold.
-    pub(crate) fn preview_build_sync(&mut self, holds: std::collections::BTreeMap<String, String>, pending: std::collections::BTreeMap<String, String>, leftovers_settled: bool) -> Result<project::ProjectAction, project::ProjectFailure> {
+    ///
+    /// `leftovers_suspected`: main sees that a build an earlier app run left
+    /// may still write (a process still alive, a record or process list it
+    /// cannot read, a job caught before its first record) (PR #25 re-review
+    /// B2). The engine then blocks like an unreadable record (`unknown`),
+    /// even when its own hold file names nothing (lost), and only main's
+    /// `leftovers_settled` lets go: the engine never lets go while main
+    /// cannot confirm.
+    pub(crate) fn preview_build_sync(&mut self, holds: std::collections::BTreeMap<String, String>, pending: std::collections::BTreeMap<String, String>, leftovers_settled: bool, leftovers_suspected: bool) -> Result<project::ProjectAction, project::ProjectFailure> {
         let valid = |map: &std::collections::BTreeMap<String, String>| map.len() <= 64
             && map.iter().all(|(hold, chat)| preview_build_holds::valid_hold(hold) && preview_build_holds::valid_chat(chat));
         if !valid(&holds) || !valid(&pending) {
@@ -269,6 +277,8 @@ impl Sidecar {
             next.unknown = false;
         } else {
             next.stale.retain(|hold, _| !next.mine.contains_key(hold));
+            // Kept until main settles it (written, so a restart keeps it).
+            next.unknown |= leftovers_suspected;
         }
         self.build_hold_file.save(&next)
             .map_err(|_| project::ProjectFailure::manifest("build holds could not be recorded"))?;

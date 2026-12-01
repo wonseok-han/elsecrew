@@ -2566,7 +2566,7 @@ mod tests {
 
     fn sync_holds(sidecar: &mut Sidecar, holds: &[(&str, &Value)], settled: bool, request: &str) -> ResponseV1 {
         let holds: Vec<_> = holds.iter().map(|(hold, chat)| json!({"holdId": hold, "chatId": chat["chatId"]})).collect();
-        ask(sidecar, request, "preview.buildHolds", json!({"holds": holds, "pending": [], "leftoversSettled": settled}))
+        ask(sidecar, request, "preview.buildHolds", json!({"holds": holds, "pending": [], "leftoversSettled": settled, "leftoversSuspected": false}))
     }
 
     /// ADE stabilization A: the engine stops and main starts it again while
@@ -2725,9 +2725,14 @@ mod tests {
             // Main's view: builds running (hold → task), holds to release by name.
             let mut builds: BTreeMap<String, usize> = BTreeMap::new();
             let mut unreleased: BTreeMap<String, usize> = BTreeMap::new();
+            // Main's word on an earlier run's builds in each list (PR #25
+            // re-review B2): settled, suspected (one may still write), or
+            // neither; suspected holds until a settled list.
+            let mut suspect = false;
             for step in 0..28 {
                 let sidecar = engine.as_mut().unwrap();
                 let chat = roll(3) as usize;
+                let (settled, suspected) = match roll(3) { 0 => (true, false), 1 => (false, true), _ => (false, false) };
                 let hold = hold_name(&format!("prop_{seed}_{step}"));
                 let reserve = |sidecar: &mut Sidecar, label: String| ask(sidecar, &label, "preview.buildReserve",
                     json!({"projectId": chats[chat]["projectId"], "chatId": chats[chat]["chatId"], "holdId": hold}));
@@ -2740,8 +2745,9 @@ mod tests {
                     // The hold list arrives before the reserve (main sends the
                     // reserve as pending): nothing is made by the list.
                     2 => {
-                        let sync = json!({"holds": list(&builds), "pending": [{"holdId": hold, "chatId": chats[chat]["chatId"]}], "leftoversSettled": true});
+                        let sync = json!({"holds": list(&builds), "pending": [{"holdId": hold, "chatId": chats[chat]["chatId"]}], "leftoversSettled": settled, "leftoversSuspected": suspected});
                         assert!(ask(sidecar, &next("sync_first"), "preview.buildHolds", sync).ok);
+                        suspect = !settled && (suspect || suspected);
                         let answer = reserve(sidecar, next("reserve_after")).result.unwrap();
                         if answer["holdId"] == hold.as_str() { builds.insert(hold.clone(), chat); }
                     }
@@ -2749,8 +2755,9 @@ mod tests {
                     // its answer: a granted hold stays, a refused one never appears.
                     3 => {
                         let answer = reserve(sidecar, next("reserve_first")).result.unwrap();
-                        let sync = json!({"holds": list(&builds), "pending": [{"holdId": hold, "chatId": chats[chat]["chatId"]}], "leftoversSettled": true});
+                        let sync = json!({"holds": list(&builds), "pending": [{"holdId": hold, "chatId": chats[chat]["chatId"]}], "leftoversSettled": settled, "leftoversSuspected": suspected});
                         assert!(ask(sidecar, &next("sync_between"), "preview.buildHolds", sync).ok);
+                        suspect = !settled && (suspect || suspected);
                         if answer["holdId"] == hold.as_str() { builds.insert(hold.clone(), chat); }
                     }
                     // A refusal forced (a team works on the task) racing the list.
@@ -2758,8 +2765,9 @@ mod tests {
                         sidecar.workflow_chats.insert(id(&chats[chat]));
                         let answer = reserve(sidecar, next("reserve_denied")).result.unwrap();
                         assert_eq!(answer["refusal"], "busy");
-                        let sync = json!({"holds": list(&builds), "pending": [{"holdId": hold, "chatId": chats[chat]["chatId"]}], "leftoversSettled": true});
+                        let sync = json!({"holds": list(&builds), "pending": [{"holdId": hold, "chatId": chats[chat]["chatId"]}], "leftoversSettled": settled, "leftoversSuspected": suspected});
                         assert!(ask(sidecar, &next("sync_denied"), "preview.buildHolds", sync).ok);
+                        suspect = !settled && (suspect || suspected);
                         sidecar.workflow_chats.remove(&id(&chats[chat]));
                     }
                     // The answer is lost: main never builds and releases by name.
@@ -2779,8 +2787,9 @@ mod tests {
                     _ => {
                         let restarted = restart(&root, engine.take().unwrap(), &format!("prop_{seed}_{step}"));
                         engine = Some(restarted);
-                        let sync = json!({"holds": list(&builds), "pending": [], "leftoversSettled": true});
+                        let sync = json!({"holds": list(&builds), "pending": [], "leftoversSettled": settled, "leftoversSuspected": suspected});
                         assert!(ask(engine.as_mut().unwrap(), &next("sync_restart"), "preview.buildHolds", sync).ok);
+                        suspect = !settled && (suspect || suspected);
                     }
                 }
                 let sidecar = engine.as_mut().unwrap();
@@ -2790,8 +2799,15 @@ mod tests {
                         assert!(ask(sidecar, &next("release_late"), "preview.buildRelease", json!({"holdId": hold, "chatId": chats[chat]["chatId"]})).ok);
                     }
                 }
-                for chat in builds.values() {
-                    assert!(sidecar.preview_build_blocks(&id(&chats[*chat])), "seed {seed} step {step}: a live build lost its protection");
+                // Each live build keeps its own hold, by its name (not only
+                // some protection of its task).
+                for (hold, chat) in &builds {
+                    assert_eq!(sidecar.preview_build_holds.mine.get(hold), Some(&id(&chats[*chat])), "seed {seed} step {step}: a live build lost its hold");
+                }
+                // While main suspects an earlier build, every task is held.
+                if suspect {
+                    assert!(sidecar.preview_build_holds.unknown, "seed {seed} step {step}: suspected, yet the engine let go");
+                    for chat in &chats { assert!(sidecar.preview_build_blocks(&id(chat)), "seed {seed} step {step}"); }
                 }
                 // No ghost: every hold the engine keeps is one main still
                 // knows of (a build's, or one it will release by name).
@@ -2804,7 +2820,7 @@ mod tests {
             for (hold, chat) in std::mem::take(&mut builds).into_iter().chain(std::mem::take(&mut unreleased)) {
                 assert!(ask(sidecar, &next("release_end"), "preview.buildRelease", json!({"holdId": hold, "chatId": chats[chat]["chatId"]})).ok);
             }
-            let sync = json!({"holds": [], "pending": [], "leftoversSettled": true});
+            let sync = json!({"holds": [], "pending": [], "leftoversSettled": true, "leftoversSuspected": false});
             assert!(ask(sidecar, &next("sync_end"), "preview.buildHolds", sync).ok);
             assert!(sidecar.preview_build_holds.is_empty(), "seed {seed}: left {:?}", sidecar.preview_build_holds);
             for chat in &chats { assert!(!sidecar.preview_build_blocks(&id(chat)), "seed {seed}"); }
@@ -2829,6 +2845,40 @@ mod tests {
         assert!(sidecar.deletion_idle());
         let chat = ask_catalog_raw(&mut sidecar, "req_delete_chat_after", json!({"action":"deleteChat","projectId":chat_a["projectId"],"chatId":chat_a["chatId"],"confirmed":true}));
         assert!(chat.ok, "{chat:?}");
+    }
+
+    /// PR #25 re-review B2 (4): main suspects an earlier run's build may
+    /// still write while the engine's own record names nothing (lost). The
+    /// engine then holds every task, keeps holding across lists that do not
+    /// settle it and across its own restart, refuses deletions, and lets go
+    /// only on main's settled list. Settled and suspected at once is refused.
+    #[test]
+    fn a_suspected_earlier_build_holds_every_task_until_main_settles_it() {
+        let (root, mut sidecar, _) = service();
+        let (chat_a, _) = another_task(&mut sidecar, &root.path().join("source"), "sus_a");
+        let (chat_b, _) = another_task(&mut sidecar, &root.path().join("other"), "sus_b");
+        let id = |chat: &Value| chat["chatId"].as_str().unwrap().to_owned();
+        let leftovers = |sidecar: &mut Sidecar, request: &str, settled: bool, suspected: bool| ask(sidecar, request, "preview.buildHolds",
+            json!({"holds": [], "pending": [], "leftoversSettled": settled, "leftoversSuspected": suspected}));
+        assert!(!leftovers(&mut sidecar, "req_sus_both", true, true).ok, "settled and suspected at once");
+        assert!(!sidecar.preview_build_blocks(&id(&chat_a)), "nothing on record: nothing blocks");
+        let answer = leftovers(&mut sidecar, "req_sus", false, true);
+        assert_eq!(answer.result.unwrap(), json!({"held": 0, "blocking": true}));
+        for chat in [&chat_a, &chat_b] { assert!(sidecar.preview_build_blocks(&id(chat))); }
+        assert_eq!(reserve_hold(&mut sidecar, &chat_a, &hold_name("sus"), "req_sus_reserve")["refusal"], "busy");
+        let deleted = ask_catalog_raw(&mut sidecar, "req_sus_delete", json!({"action":"deleteChat","projectId":chat_b["projectId"],"chatId":chat_b["chatId"],"confirmed":true}));
+        assert!(!deleted.ok, "{deleted:?}");
+        assert!(!sidecar.deletion_idle());
+        // Neither settled nor suspected (main cannot tell): still held.
+        assert_eq!(leftovers(&mut sidecar, "req_sus_unproven", false, false).result.unwrap()["blocking"], true);
+        // The engine restarts: still held (written down).
+        let mut sidecar = restart(&root, sidecar, "suspected");
+        assert!(sidecar.preview_build_blocks(&id(&chat_b)));
+        assert_eq!(leftovers(&mut sidecar, "req_sus_after", false, false).result.unwrap()["blocking"], true);
+        // Main settles it: released.
+        assert_eq!(leftovers(&mut sidecar, "req_sus_settled", true, false).result.unwrap(), json!({"held": 0, "blocking": false}));
+        assert_released(&mut sidecar, &chat_a, "req_sus_released");
+        assert!(sidecar.deletion_idle());
     }
 
     fn ask_catalog_raw(sidecar: &mut Sidecar, id: &str, params: Value) -> ResponseV1 {

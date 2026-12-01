@@ -2057,9 +2057,13 @@ impl Sidecar {
                 self.preview_build_release(&hold, &chat)
             }
             "preview.buildHolds" => {
-                let params = require_exact_params(&request.params, &["holds", "pending", "leftoversSettled"]).map_err(invalid_params)?;
-                let settled = params.get("leftoversSettled").and_then(Value::as_bool)
-                    .ok_or_else(|| invalid_params("leftoversSettled must be a boolean".into()))?;
+                let params = require_exact_params(&request.params, &["holds", "pending", "leftoversSettled", "leftoversSuspected"]).map_err(invalid_params)?;
+                let flag = |name: &str| params.get(name).and_then(Value::as_bool)
+                    .ok_or_else(|| invalid_params(format!("{name} must be a boolean")));
+                let (settled, suspected) = (flag("leftoversSettled")?, flag("leftoversSuspected")?);
+                if settled && suspected {
+                    return Err(invalid_params("leftovers cannot be settled and suspected at once".into()));
+                }
                 let list = |name: &str| -> Result<std::collections::BTreeMap<String, String>, SidecarError> {
                     let mut map = std::collections::BTreeMap::new();
                     for entry in params.get(name).and_then(Value::as_array).ok_or_else(|| invalid_params(format!("{name} must be a list")))? {
@@ -2068,7 +2072,7 @@ impl Sidecar {
                     }
                     Ok(map)
                 };
-                self.preview_build_sync(list("holds")?, list("pending")?, settled)
+                self.preview_build_sync(list("holds")?, list("pending")?, settled, suspected)
             }
             "preview.readAsset" => {
                 let params = require_exact_params(

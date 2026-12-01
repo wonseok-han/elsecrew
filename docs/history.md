@@ -2,6 +2,19 @@
 
 최신 macOS visible combined 측정(2026-11-10, HEAD1ebf8383)은 유휴441.58MiB만400MiB 기준을 초과했다. 최대746.36MiB·잔류증분33.34MiB·입력29.7ms·main/renderer long-task35.653/55ms는 이번 단회에서 기준 이내다. 진단 FAIL이며 전체G6/10회 반복 통과는 아니다. 시험 앱/임시 프로젝트는 정리했다. 유휴 예산은 사용자 승인으로512MiB로 변경했으며 과거 FAIL은 보존한다. Windows 후보076e23a0 추가CI 승인·실제 재검증 및 최종 통합·출시 검증이 남는다.
 
+### 2026-12-01 · by Claude Opus 5.5 (claude-opus-5-5) — PR #25 3차 확인(B2 기록·상태 판정) 반영 (`orca/ade-stab-a-engine`)
+Codex 3차 확인(HEAD fcb5d7e1): B1 해소·두 속성 시험 유효, B2의 기록·판정에 네 경로가 남아 머지 불가(코디네이터 전달, 별도 검토 파일 없음). 현행 설명은 architecture "빌드 쓰기 예약의 재시작".
+
+- **(1) `ps` 목록 실패**: 읽은 PID를 버리고 표식만 남겨, 사람의 '예' 뒤 빈 기록과 settled:true가 나갔다. 이제 기록의 PID를 `unlisted` 표식과 함께 유지하고 '예'는 표식만 지운다(PID는 계속 살핌, 기록에도 남음).
+- **(2) 재읽기 null**: `recordMissing` 검사가 재읽기보다 먼저라 한 번 settled:true가 나갔다. 다시 읽은 뒤 판정하도록 순서를 바꿨다. 속성 시험이 같은 계열의 구멍을 하나 더 찾았다: 한 번 읽어 안 PID가 `ps` 실패 중 기록이 손상·삭제되면 잊혔다 → 다시 읽어도 알던 PID는 유지(프로세스 단위 중복 제거).
+- **(3) 손상 JSON**: 호스트가 모양이 틀린 기록을 빈 기록으로 받았다. 엄격한 `parsePreviewRunningRecordsV1`(목록·필드·여분 키·음수·빈 문자열 모두 거절, 앱이 쓰는 모양은 그대로 왕복)로 바꿔 읽기 실패와 같게 했다.
+- **(4) 엔진이 먼저 풂**: 엔진은 자기 보류 파일만 근거라, 파일이 없으면 main이 살아 있는 이전 빌드를 알아도 막지 않았다. `preview.buildHolds`에 `leftoversSuspected`를 더해 main이 의심하는 동안 엔진이 `unknown`으로 모든 작업·삭제를 막고(파일에 써져 재시작에도 유지), main의 settled로만 푼다(둘 다 참이면 거절). 기록이 없기만 한 경우(새 설치)는 의심이 아니다. 해석은 코디네이터 지시 "main이 미확인으로 보는 동안 엔진이 먼저 풀지 않게"를 이렇게 구현한 것이다(Codex 재확인 필요).
+- **경미**: Rust 속성 시험의 보호 검사를 작업 범위(`preview_build_blocks`)에서 예약 ID 단위(`mine[hold] == chat`)로 좁혔고 Node B1 속성 시험도 같게 했다(`jobHold`, 시험용).
+- **시험**: Node `PR #25 re-review B2 (1)~(4)`, `B2 (property)`(60 시드×40걸음: 기록 종류 9가지를 시드마다 차례로, 손상·삭제·복구, `ps` 목록·개별 조회 실패 토글, 프로세스 종료, 사람의 예/아니오, 빌드 시작. 매 동기화: 살아 있는 이전 빌드가 있으면 settled 금지(사람이 아무것도 못 본 채 '예'한 경우 제외), main이 읽어 안 빌드가 살아 있으면 suspected이고 엔진 모형이 막음). Rust `a_suspected_earlier_build_holds_every_task_until_main_settles_it`, 속성 시험에 settled/suspected/둘 다 아님 무작위 동기화와 "의심 중 모든 작업 막힘" 불변식.
+- **돌연변이 확인**: main 다섯 가지(ps 실패 시 PID 버림·판정 순서·비목록을 빈 기록으로·옛 호스트처럼 구조 오류를 빈 기록으로·의심 신호 없음·알던 PID 잊음)와 엔진(의심 무시) 하나를 각각 되돌리면 해당 회귀 시험과 속성 시험이 실패한다. 처음 B2 속성 시험은 난수 상관으로 `{}` 기록을 한 번도 고르지 않아 '비목록=빈 기록'을 놓쳤고, 시드마다 기록 종류를 차례로 돌리게 고쳐 잡았다.
+- **검증**: `pnpm build`, `npm test` 1060/1060, `cargo test --workspace` core 272·protocol 75·sidecar 992·통합 16 실패 0, `git diff --check`, `m5:check:history`.
+- **다음 할 일**: Codex 재확인((4) 해석 포함), 머지 판단.
+
 ### 2026-12-01 · by Claude Opus 5.5 (claude-opus-5-5) — PR #25 재검토(유령 예약·기록 누락 시 보호 해제) 반영 (`orca/ade-stab-a-engine`)
 재검토 `~/Documents/elsecrew-ade-stab-2026-11-27/REVIEW-pr25-2.md`(대상 7cc2f1d0). 11-28 WIP(ea2a40c7, 절전으로 끊김)를 이어 마무리하고 한 커밋으로 정리했다. `feature/ade`(be947418)는 이미 조상이라 충돌 없음. 현행 설명은 architecture "빌드 쓰기 예약의 재시작".
 

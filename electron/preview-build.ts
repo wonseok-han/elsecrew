@@ -65,7 +65,7 @@ export interface PreviewBuildSidecarV1 {
   previewBuildRelease(input: { holdId: string; chatId: string }): Promise<{ holdId: string; released: boolean }>;
   /** Main's own holds after an engine start, and whether an earlier app
    * run's builds have all ended (PR #25 review B2). */
-  previewBuildHolds(input: { holds: { holdId: string; chatId: string }[]; pending: { holdId: string; chatId: string }[]; leftoversSettled: boolean }): Promise<{ held: number; blocking: boolean }>;
+  previewBuildHolds(input: { holds: { holdId: string; chatId: string }[]; pending: { holdId: string; chatId: string }[]; leftoversSettled: boolean; leftoversSuspected: boolean }): Promise<{ held: number; blocking: boolean }>;
 }
 
 /** Where a job may write and what it may never touch: shown in the box and
@@ -82,6 +82,31 @@ export interface PreviewBuildPlacesV1 {
 export interface PreviewProcessV1 { pid: number; ppid: number; pgid: number; started: string }
 /** A job's processes kept on disk while it runs, for the next app start. */
 export interface PreviewRunningRecordV1 { leader: number; leaderStarted?: string; processes: { pid: number; started: string }[] }
+
+/** The running record's text, read strictly (PR #25 re-review B2): anything
+ * not exactly a list of records throws, as an unreadable record does, so a
+ * damaged record is never read as "no builds". */
+export function parsePreviewRunningRecordsV1(text: string): PreviewRunningRecordV1[] {
+  const parsed: unknown = JSON.parse(text);
+  const bad = (what: string): never => { throw new Error(`preview build record is damaged: ${what}`); };
+  if (!Array.isArray(parsed)) bad("not a list");
+  return (parsed as unknown[]).map(value => {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) bad("a record is not an object");
+    const record = value as Record<string, unknown>;
+    if (Object.keys(record).some(key => key !== "leader" && key !== "leaderStarted" && key !== "processes")) bad("a record has unknown fields");
+    if (!Number.isSafeInteger(record.leader) || (record.leader as number) < 0) bad("a leader is not a process number");
+    if (record.leaderStarted !== undefined && typeof record.leaderStarted !== "string") bad("a leader start time is not text");
+    // Empty is a job between its start and its first look (its leader known).
+    if (!Array.isArray(record.processes)) bad("a record has no process list");
+    const processes = (record.processes as unknown[]).map(entry => {
+      if (typeof entry !== "object" || entry === null || Array.isArray(entry)) bad("a process is not an object");
+      const process = entry as Record<string, unknown>;
+      if (Object.keys(process).length !== 2 || !Number.isSafeInteger(process.pid) || (process.pid as number) < 0 || typeof process.started !== "string" || !process.started) bad("a process is not a number and a start time");
+      return { pid: process.pid as number, started: process.started as string };
+    });
+    return { leader: record.leader as number, ...(record.leaderStarted !== undefined ? { leaderStarted: record.leaderStarted as string } : {}), processes };
+  });
+}
 
 export interface PreviewBuildToolsV1 {
   program: string;
@@ -177,6 +202,10 @@ const IDLE_VIEW: PreviewBuildJobViewV1 = { step: null, state: "idle", cursor: 0,
 
 /** How soon a release or hold list that did not reach the engine is tried again. */
 const PREVIEW_BUILD_RELEASE_RETRY_MS = 3_000;
+/** Markers kept in place of an earlier run's processes while they cannot be
+ * known: the record could not be read, or the process list could not. */
+const UNREADABLE = "unreadable";
+const UNLISTED = "unlisted";
 /** How often main looks again at an earlier app run's build leftovers while
  * the engine still blocks for them (PR #25 review B2). */
 const PREVIEW_BUILD_LEFTOVER_RECHECK_MS = 10_000;
@@ -219,13 +248,17 @@ export class PreviewBuildManagerV1 {
    * process is gone; a record not there, unreadable, or a job caught between
    * its start and its record is not proof (PR #25 re-review B2). */
   #leftoversSettled(): boolean {
-    if (!this.#leftoversChecked || this.#recordMissing) return false;
-    return !this.#orphansAlive();
+    if (!this.#leftoversChecked) return false;
+    // Looked at first (an unreadable record is read again, which may find
+    // it gone), then judged (PR #25 re-review B2: a re-read that finds no
+    // record must not pass as settled even once).
+    const alive = this.#orphansAlive();
+    return !alive && !this.#recordMissing;
   }
 
   /** The record or the process list could not be read when last looked at. */
   #unreadable(): boolean {
-    return this.#orphans.some(record => record.processes.some(entry => entry.started === "unreadable"));
+    return this.#orphans.some(record => record.processes.some(entry => entry.started === UNREADABLE || entry.started === UNLISTED));
   }
 
   /** A (new) engine is ready: it learns main's holds and whether an earlier
@@ -234,8 +267,11 @@ export class PreviewBuildManagerV1 {
     const sidecar = this.#options.sidecar();
     if (!sidecar) { this.#retryLater(); return Promise.resolve(); }
     const leftoversSettled = this.#leftoversSettled();
+    // Something of an earlier run may still write (looked at just now):
+    // the engine blocks until main settles it, whatever its own file says.
+    const leftoversSuspected = this.#leftoversChecked && this.#orphans.length > 0;
     const list = (state: "pending" | "held") => [...this.#holds].filter(([, hold]) => hold.state === state).map(([holdId, hold]) => ({ holdId, chatId: hold.chatId }));
-    return sidecar.previewBuildHolds({ holds: list("held"), pending: list("pending"), leftoversSettled })
+    return sidecar.previewBuildHolds({ holds: list("held"), pending: list("pending"), leftoversSettled, leftoversSuspected })
       .then(result => {
         this.#engineBlocking = result.blocking;
         if (result.blocking) this.#recheckLeftovers();
@@ -311,7 +347,7 @@ export class PreviewBuildManagerV1 {
       // What could not be known goes (a record lost or unreadable, a job
       // caught before its first record); a process still recorded is
       // looked at again, and one that lives keeps blocking.
-      this.#orphans = this.#orphans.map(record => ({ ...record, processes: record.processes.filter(entry => entry.started !== "unreadable" && entry.started !== "starting") }))
+      this.#orphans = this.#orphans.map(record => ({ ...record, processes: record.processes.filter(entry => entry.started !== UNREADABLE && entry.started !== UNLISTED && entry.started !== "starting") }))
         .filter(record => record.processes.length);
       this.#recordMissing = false;
       this.#leftoversChecked = true;
@@ -322,6 +358,11 @@ export class PreviewBuildManagerV1 {
     return { confirmed: asked, unconfirmed: this.#engineBlocking };
   }
 
+  /** For tests and probes (never IPC): the hold a running job keeps. */
+  jobHold(projectId: string, chatId: string): string | null {
+    const job = this.#jobs.get(`${projectId}\u0000${chatId}`);
+    return job?.state === "running" ? job.hold : null;
+  }
   /** For tests and probes (never IPC): the live leaders' ids. */
   get runningPids(): number[] {
     return [...this.#jobs.values()].filter(job => job.state === "running" && job.pid !== undefined).map(job => job.pid!);
@@ -345,25 +386,36 @@ export class PreviewBuildManagerV1 {
     let ended = 0;
     let records: PreviewRunningRecordV1[] | null;
     this.#leftoversChecked = true;
+    // Processes already known from an earlier look are never forgotten by
+    // looking again (PR #25 re-review B2): a record damaged or gone since
+    // proves nothing about them.
+    const known = this.#orphans.map(record => ({ ...record, processes: record.processes.filter(entry => entry.started !== UNREADABLE && entry.started !== UNLISTED) }))
+      .filter(record => record.processes.length);
     try { records = this.#options.loadRunning(); } catch {
       // A record that cannot be read may name processes still alive: no
       // build starts until it can be (re-review B3); it is read again on
       // each recheck (PR #25 re-review B2).
-      this.#orphans = [{ leader: 0, processes: [{ pid: 0, started: "unreadable" }] }];
+      this.#orphans = [...known, { leader: 0, processes: [{ pid: 0, started: UNREADABLE }] }];
       this.#options.log("preview build record unreadable");
       return 0;
     }
     // Not there: nothing proves an earlier build ended (PR #25 re-review B2).
     if (records === null) this.#recordMissing = true;
+    // What was known and the record no longer names comes along (once).
+    const named = new Set((records ?? []).flatMap(record => record.processes.map(entry => `${entry.pid}:${entry.started}`)));
+    records = [...(records ?? []), ...known.map(record => ({ ...record, processes: record.processes.filter(entry => !named.has(`${entry.pid}:${entry.started}`)) }))
+      .filter(record => record.processes.length)];
     let table: PreviewProcessV1[];
     try { table = this.#options.processes(); } catch {
-      // The process list could not be read: nothing is proven gone.
-      this.#orphans = [{ leader: 0, processes: [{ pid: 0, started: "unreadable" }] }];
+      // The process list could not be read: nothing is proven gone, and the
+      // processes the record names stay on it (PR #25 re-review B2), still
+      // to be probed one by one; the list is read again on each look.
+      this.#orphans = [...records, { leader: 0, processes: [{ pid: 0, started: UNLISTED }] }];
       this.#options.log("preview build processes unreadable");
       return 0;
     }
     const survivors: PreviewRunningRecordV1[] = [];
-    for (const record of records ?? []) {
+    for (const record of records) {
       // A job recorded before its program started, never updated (the app
       // ended in between): which processes it had is unknown.
       if (record.processes.some(entry => entry.started === "starting")) { survivors.push(record); continue; }

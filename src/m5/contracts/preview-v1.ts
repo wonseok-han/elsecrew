@@ -449,13 +449,15 @@ export function validatePreviewBuildReserveRequestV1(value: unknown): PreviewBui
  * earlier app run's build left has ended (PR #25 review B2). */
 /** `pending`: holds whose reserve has no answer yet (PR #25 re-review B1):
  * the engine keeps one it holds and never makes one it does not. */
-export interface PreviewBuildHoldsRequestV1 { holds: { holdId: string; chatId: string }[]; pending: { holdId: string; chatId: string }[]; leftoversSettled: boolean }
+/** `leftoversSuspected`: main sees an earlier run's build may still write;
+ * the engine blocks every task until main settles it (PR #25 re-review B2). */
+export interface PreviewBuildHoldsRequestV1 { holds: { holdId: string; chatId: string }[]; pending: { holdId: string; chatId: string }[]; leftoversSettled: boolean; leftoversSuspected: boolean }
 export interface PreviewBuildHoldsResultV1 { held: number; blocking: boolean }
 export const PREVIEW_BUILD_HOLDS_MAX_V1 = 64;
 export function validatePreviewBuildHoldsRequestV1(value: unknown): PreviewBuildHoldsRequestV1 {
   const object = requireObject(value, "preview build holds request");
-  exactKeys(object, ["holds", "pending", "leftoversSettled"]);
-  if (typeof object.leftoversSettled !== "boolean") fail("build holds are invalid");
+  exactKeys(object, ["holds", "pending", "leftoversSettled", "leftoversSuspected"]);
+  if (typeof object.leftoversSettled !== "boolean" || typeof object.leftoversSuspected !== "boolean" || (object.leftoversSettled && object.leftoversSuspected)) fail("build holds are invalid");
   const list = (value: unknown) => {
     if (!Array.isArray(value) || value.length > PREVIEW_BUILD_HOLDS_MAX_V1) fail("build holds are invalid");
     return (value as unknown[]).map(entry => {
@@ -465,7 +467,7 @@ export function validatePreviewBuildHoldsRequestV1(value: unknown): PreviewBuild
       return { holdId: hold.holdId as string, chatId: id(hold.chatId, "chatId") };
     });
   };
-  return { holds: list(object.holds), pending: list(object.pending), leftoversSettled: object.leftoversSettled as boolean };
+  return { holds: list(object.holds), pending: list(object.pending), leftoversSettled: object.leftoversSettled as boolean, leftoversSuspected: object.leftoversSuspected as boolean };
 }
 export function validatePreviewBuildHoldsResultV1(value: unknown): PreviewBuildHoldsResultV1 {
   const object = requireObject(value, "preview build holds result");

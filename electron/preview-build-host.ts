@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
-import { PreviewBuildManagerV1, type PreviewBuildSidecarV1, type PreviewProcessV1, type PreviewRunningRecordV1 } from "./preview-build.ts";
+import { PreviewBuildManagerV1, parsePreviewRunningRecordsV1, type PreviewBuildSidecarV1, type PreviewProcessV1 } from "./preview-build.ts";
 import { findTool, newestNodeVersions, previewBuildCaches, previewBuildConsentBox, previewBuildLeftoversBox, previewBuildHiddenPaths, previewBuildSandboxProfile, previewToolDirs, type PreviewBuildBoxV1 } from "./preview-build-policy.ts";
 
 export interface PreviewBuildHostOptionsV1 {
@@ -175,11 +175,8 @@ export function createPreviewBuildManager(options: PreviewBuildHostOptionsV1): P
     },
     loadRunning: () => {
       if (!existsSync(runningFile())) return null;
-      const parsed: unknown = JSON.parse(readFileSync(runningFile(), "utf8"));
-      if (!Array.isArray(parsed)) return [];
-      return parsed.filter((record): record is PreviewRunningRecordV1 => typeof record === "object" && record !== null && Array.isArray((record as PreviewRunningRecordV1).processes))
-        .map(record => ({ leader: Number(record.leader), ...(typeof record.leaderStarted === "string" ? { leaderStarted: record.leaderStarted } : {}),
-          processes: record.processes.filter(entry => Number.isSafeInteger(entry?.pid) && typeof entry?.started === "string") }));
+      // Damaged is unreadable, never empty (PR #25 re-review B2).
+      return parsePreviewRunningRecordsV1(readFileSync(runningFile(), "utf8"));
     },
     outputWritten,
     environment: process.env,
