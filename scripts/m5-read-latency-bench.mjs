@@ -85,10 +85,15 @@ export function prepareSeedTarget(dir) {
   return dir;
 }
 
+/** A whole folder copied to a new path (links kept as links, nothing overwritten). */
+function copyTree(from, to) {
+  fs.cpSync(from, to, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true, preserveTimestamps: true });
+}
+
 /** Marks a freshly written seed and keeps its pristine copy. */
 export function finishSeed(dir) {
   fs.writeFileSync(path.join(dir, SEED_MARK), JSON.stringify({ tool: "m5-read-latency-bench", seed: dir }));
-  execFileSync("/usr/bin/ditto", [dir, `${dir}.pristine`]);
+  copyTree(dir, `${dir}.pristine`);
 }
 
 function makeSeed(dir) {
@@ -120,7 +125,7 @@ export function restoreSeed(dir) {
     if (!owned(dir, dir)) throw new Error(`${dir} exists and is not this tool's seed; nothing was deleted`);
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  execFileSync("/usr/bin/ditto", [`${dir}.pristine`, dir]);
+  copyTree(`${dir}.pristine`, dir);
   return { dir, plan };
 }
 

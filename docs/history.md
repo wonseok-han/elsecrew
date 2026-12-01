@@ -11,6 +11,7 @@
   - **함께 찾은 원래 동작(변경 아님)**: 압축된 원장에서 방금 커밋한 살아 있는 이벤트를 정비(영수증)가 오기 전에 같은 내용으로 다시 보내면 `DuplicateNoOp`가 아니라 `storageSchemaMismatch`로 거절된다(쓰기 없음). 옛 전체 재생도 같다. 정비 뒤에는 `DuplicateNoOp`. 응답을 잃은 쓰기를 곧바로 다시 보내는 제품 경로가 압축된 DB에서 이 오류를 볼 수 있는지는 확인하지 않았다(후속 확인 후보).
 - **I2 시작 실패를 성공으로 종료**: `judgeReport`가 라운드 수, 시작 수락 수(라운드×4), 따뜻한 실행 유지, 조건·읽기별 표본 5개 이상, 읽기 실패 0을 본다. 하나라도 어긋나면 `INCOMPLETE`·종료 코드 1, 이유는 `report.problems`. Node 시험 1건, 1라운드 실측(시작 4개 모두 수락, 시작 중 표본 0)이 `INCOMPLETE`·종료 1로 끝남을 확인.
 - **경미 `/tmp` 경로**: Node(`canonicalTarget`, 부모 realpath)와 Rust 시드(`canonicalize`) 양쪽에서 정규화. `/tmp/elsecrew-mini-seed-*`로 작은 시드 생성 성공(`/private/tmp/...`로 기록).
+- **Windows CI(b7234150)**: 새 Node 시험이 `/usr/bin/ditto`(macOS 전용)와 심볼릭 링크 때문에 실패했다. 복사를 `fs.cpSync`(링크는 링크로, 덮어쓰기 없음)로 바꾸고, Windows에서는 junction을 쓴다. 작은 시드 생성 → 복원 → 시드 저장소 git 상태 확인으로 새 복사가 실제 시드에서 동작함을 확인.
 - **검증**: `cargo test -p elsecrew-sidecar --lib -- storage::tests::ledger_append read_latency_seed` 6/6(무시 1, 196초), Node 새 시험 6/6. 이 작업 공간의 `npm test` 전체는 `node_modules` 없음(`typescript` 패키지 없음)으로 14개 파일이 불러오기에서 실패해 CI에 맡긴다. 제품 코드(원장 경로)는 이번에 바꾸지 않았다.
 
 ### 2026-12-01 · by Claude Opus 5.5 (claude-opus-5-5) — ADE 실행 시작 중 읽기 지연: 원장 쓰기 증분화 (`orca/ade-read-latency-ledger`, 기준 feature/ade = main 25a577e2)

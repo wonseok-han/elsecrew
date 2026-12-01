@@ -76,10 +76,11 @@ test("review B1: the tool's own seed is checked first and then restored from its
 test("review minor: seed paths are canonical (macOS /tmp is /private/tmp)", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "elsecrew-bench-link-"));
   const link = `${root}-link`;
-  fs.symlinkSync(root, link);
+  // A junction on Windows: a symbolic link there needs extra rights.
+  fs.symlinkSync(root, link, process.platform === "win32" ? "junction" : "dir");
   assert.equal(canonicalTarget(path.join(link, "seed")), path.join(fs.realpathSync(root), "seed"));
   if (process.platform === "darwin") assert.equal(canonicalTarget("/tmp/elsecrew-seed"), "/private/tmp/elsecrew-seed");
-  fs.rmSync(link);
+  try { fs.unlinkSync(link); } catch { fs.rmdirSync(link); }
   fs.rmSync(root, { recursive: true });
 });
 
