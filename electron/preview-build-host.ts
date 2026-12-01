@@ -13,8 +13,8 @@ import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
-import { PreviewBuildManagerV1, type PreviewBuildSidecarV1, type PreviewProcessV1, type PreviewRunningRecordV1 } from "./preview-build.ts";
-import { findTool, newestNodeVersions, previewBuildCaches, previewBuildConsentBox, previewBuildHiddenPaths, previewBuildSandboxProfile, previewToolDirs, type PreviewBuildBoxV1 } from "./preview-build-policy.ts";
+import { PreviewBuildManagerV1, parsePreviewRunningRecordsV1, type PreviewBuildSidecarV1, type PreviewProcessV1 } from "./preview-build.ts";
+import { findTool, newestNodeVersions, previewBuildCaches, previewBuildConsentBox, previewBuildLeftoversBox, previewBuildHiddenPaths, previewBuildSandboxProfile, previewToolDirs, type PreviewBuildBoxV1 } from "./preview-build-policy.ts";
 
 export interface PreviewBuildHostOptionsV1 {
   enabled: boolean;
@@ -26,6 +26,8 @@ export interface PreviewBuildHostOptionsV1 {
   /** Folders a job may never read or write (the app's own data). */
   hiddenFolders(): string[];
   log(label: string): void;
+  /** A window can show main's box now. */
+  canAsk?(): boolean;
 }
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
@@ -87,12 +89,27 @@ export function listOwnProcesses(): PreviewProcessV1[] {
   return rows;
 }
 
+/** The process's start time; null only when `ps` says there is no such
+ * process (exit 1, nothing printed). Anything else is unknown and throws
+ * (PR #25 re-review B2: a failed look is not proof that it ended). */
 function startedAt(pid: number): string | null {
-  try { return execFileSync(PS, ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" }).trim() || null; } catch { return null; }
+  try { return execFileSync(PS, ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" }).trim() || null; } catch (error) {
+    const failed = error as { status?: number | null; stdout?: string | Buffer };
+    if (failed.status === 1 && String(failed.stdout ?? "").trim() === "") return null;
+    throw error;
+  }
 }
 
+/** Alive and still that process: for signals, only when it is known. */
 export function isSameProcessAlive(pid: number, started: string): boolean {
-  return Number.isSafeInteger(pid) && pid > 1 && startedAt(pid) === started;
+  try { return Number.isSafeInteger(pid) && pid > 1 && startedAt(pid) === started; } catch { return false; }
+}
+
+/** May still be alive: for proving an earlier build ended, an unknown
+ * answer counts as alive (PR #25 re-review B2). */
+export function mayBeSameProcessAlive(pid: number, started: string): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return false;
+  try { return startedAt(pid) === started; } catch { return true; }
 }
 
 /** `<workspace>/<output>/index.html`: every step a real folder (no links),
@@ -128,6 +145,8 @@ export function createPreviewBuildManager(options: PreviewBuildHostOptionsV1): P
     enabled: options.enabled,
     sidecar: options.sidecar,
     confirm: async (consent) => (await options.ask(previewBuildConsentBox(consent, options.korean()))) === 1,
+    confirmLeftovers: async () => (await options.ask(previewBuildLeftoversBox(options.korean()))) === 1,
+    ...(options.canAsk ? { canAsk: options.canAsk } : {}),
     findTools: findPreviewBuildTools,
     // The sidecar's recorded folder, as it is: a real directory, no link on the way.
     isWorkspaceFolder: (path) => {
@@ -152,18 +171,15 @@ export function createPreviewBuildManager(options: PreviewBuildHostOptionsV1): P
     killGroup: (pid, signal) => { process.kill(-pid, signal); },
     killProcess: (pid, started, signal) => { if (isSameProcessAlive(pid, started)) process.kill(pid, signal); },
     processes: listOwnProcesses,
-    isAlive: isSameProcessAlive,
+    isAlive: mayBeSameProcessAlive,
     saveRunning: (records) => {
       mkdirSync(dirname(runningFile()), { recursive: true, mode: 0o700 });
       writeFileSync(runningFile(), JSON.stringify(records), { mode: 0o600 });
     },
     loadRunning: () => {
       if (!existsSync(runningFile())) return null;
-      const parsed: unknown = JSON.parse(readFileSync(runningFile(), "utf8"));
-      if (!Array.isArray(parsed)) return [];
-      return parsed.filter((record): record is PreviewRunningRecordV1 => typeof record === "object" && record !== null && Array.isArray((record as PreviewRunningRecordV1).processes))
-        .map(record => ({ leader: Number(record.leader), ...(typeof record.leaderStarted === "string" ? { leaderStarted: record.leaderStarted } : {}),
-          processes: record.processes.filter(entry => Number.isSafeInteger(entry?.pid) && typeof entry?.started === "string") }));
+      // Damaged is unreadable, never empty (PR #25 re-review B2).
+      return parsePreviewRunningRecordsV1(readFileSync(runningFile(), "utf8"));
     },
     outputWritten,
     environment: process.env,

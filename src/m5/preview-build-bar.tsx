@@ -44,6 +44,8 @@ export function PreviewBuildBar({ projectId, chatId, active, teamWorking, showin
   const [start, setStart] = useState<PreviewBuildStartNote | null>(null);
   const [asking, setAsking] = useState(false);
   const [planKey, setPlanKey] = useState(0);
+  /** An earlier app run's build may still be writing (PR #25 re-review B2). */
+  const [unconfirmed, setUnconfirmed] = useState(false);
   const cursor = useRef(0);
   const jobRef = useRef<PreviewBuildJobViewV1 | null>(null);
   jobRef.current = job;
@@ -81,6 +83,7 @@ export function PreviewBuildBar({ projectId, chatId, active, teamWorking, showin
     if (!bridge || !projectId || !chatId || !active) return;
     let live = true;
     bridge.plan({ projectId, chatId }).then(result => { if (live) setPlan(result.plan); }, () => { if (live) setPlan(null); });
+    bridge.leftovers?.({ projectId, chatId }).then(result => { if (live) setUnconfirmed(result.unconfirmed); }, () => undefined);
     return () => { live = false; };
   }, [bridge, projectId, chatId, planKey, teamWorking, active]);
 
@@ -111,10 +114,19 @@ export function PreviewBuildBar({ projectId, chatId, active, teamWorking, showin
   }, [lines, logOpen]);
 
   if (!bridge || !projectId || !chatId) return null;
+  // Nothing proves an earlier build ended: say so, and offer the way out
+  // (main asks in its own box).
+  const leftoverNotice = unconfirmed && <p className="m5-preview-build-note" data-testid="preview-build-unconfirmed">
+    {t("m5.previewBuild.unconfirmed")}{" "}
+    <button type="button" className="m5-link-button" data-testid="preview-build-confirm-leftovers"
+      onClick={() => { void bridge.confirmLeftovers({ projectId, chatId }).then(result => setUnconfirmed(result.unconfirmed), () => undefined); }}>
+      {t("m5.previewBuild.confirmLeftovers")}
+    </button>
+  </p>;
   const bar = previewBuildBar(plan, job, teamWorking);
-  if (bar.kind === "hidden") return null;
+  if (bar.kind === "hidden") return leftoverNotice || null;
   if (bar.kind === "note") {
-    return <p className="m5-preview-build-note" data-testid="preview-build-note" data-note={bar.note}>{t(NOTE_KEYS[bar.note])}</p>;
+    return <>{leftoverNotice}<p className="m5-preview-build-note" data-testid="preview-build-note" data-note={bar.note}>{t(NOTE_KEYS[bar.note])}</p></>;
   }
 
   const run = (step: PreviewBuildStepV1) => {
@@ -137,6 +149,7 @@ export function PreviewBuildBar({ projectId, chatId, active, teamWorking, showin
   const built = job?.state === "succeeded" && job.step === "build" && job.outputReady;
 
   return <div className="m5-preview-build" data-testid="preview-build" data-state={job?.state ?? "idle"}>
+    {leftoverNotice}
     <div className="m5-preview-build-row">
       {bar.running ? <>
         <span className="m5-preview-build-running" role="status" aria-busy="true" data-testid="preview-build-running">

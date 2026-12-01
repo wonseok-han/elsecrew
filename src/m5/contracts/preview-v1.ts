@@ -12,7 +12,7 @@
  */
 import { exactKeys, fail, requireObject } from "./project-v1.ts";
 
-export const PREVIEW_METHODS_V1 = ["preview.resolve", "preview.readAsset", "preview.buildPlan", "preview.buildReserve", "preview.buildRelease"] as const;
+export const PREVIEW_METHODS_V1 = ["preview.resolve", "preview.readAsset", "preview.buildPlan", "preview.buildReserve", "preview.buildRelease", "preview.buildHolds"] as const;
 export const PREVIEW_ASSET_MAX_BYTES_V1 = 5 * 1024 * 1024;
 export const PREVIEW_ASSET_CHUNK_BYTES_V1 = 512 * 1024;
 export const PREVIEW_PATH_MAX_BYTES_V1 = 1024;
@@ -430,15 +430,50 @@ export interface PreviewBuildPlanResultV1 extends PreviewWorkspaceRefV1 {
   inputs: { name: string; sha256: string }[] | null;
 }
 
-export interface PreviewBuildReserveRequestV1 { projectId: string; chatId: string }
+/** Main names the hold (PR #25 review B1): a reserve whose answer was lost
+ * can still be released by that name. */
+export interface PreviewBuildReserveRequestV1 { projectId: string; chatId: string; holdId: string }
 export interface PreviewBuildReserveResultV1 { holdId: string | null; refusal: "busy" | null }
-export interface PreviewBuildReleaseRequestV1 { holdId: string }
+/** Bound to the task too (PR #25 re-review B1): another task's hold of that
+ * name is not freed (`released: false`). */
+export interface PreviewBuildReleaseRequestV1 { holdId: string; chatId: string }
 export interface PreviewBuildReleaseResultV1 { holdId: string; released: boolean }
 const HOLD_ID = /^pbh_[0-9a-f]{32}$/;
 export function validatePreviewBuildReserveRequestV1(value: unknown): PreviewBuildReserveRequestV1 {
   const object = requireObject(value, "preview build reserve request");
-  exactKeys(object, ["projectId", "chatId"]);
-  return { projectId: id(object.projectId, "projectId"), chatId: id(object.chatId, "chatId") };
+  exactKeys(object, ["projectId", "chatId", "holdId"]);
+  if (typeof object.holdId !== "string" || !HOLD_ID.test(object.holdId)) fail("holdId is invalid");
+  return { projectId: id(object.projectId, "projectId"), chatId: id(object.chatId, "chatId"), holdId: object.holdId as string };
+}
+/** Main's own holds after an engine start, and whether every process an
+ * earlier app run's build left has ended (PR #25 review B2). */
+/** `pending`: holds whose reserve has no answer yet (PR #25 re-review B1):
+ * the engine keeps one it holds and never makes one it does not. */
+/** `leftoversSuspected`: main sees an earlier run's build may still write;
+ * the engine blocks every task until main settles it (PR #25 re-review B2). */
+export interface PreviewBuildHoldsRequestV1 { holds: { holdId: string; chatId: string }[]; pending: { holdId: string; chatId: string }[]; leftoversSettled: boolean; leftoversSuspected: boolean }
+export interface PreviewBuildHoldsResultV1 { held: number; blocking: boolean }
+export const PREVIEW_BUILD_HOLDS_MAX_V1 = 64;
+export function validatePreviewBuildHoldsRequestV1(value: unknown): PreviewBuildHoldsRequestV1 {
+  const object = requireObject(value, "preview build holds request");
+  exactKeys(object, ["holds", "pending", "leftoversSettled", "leftoversSuspected"]);
+  if (typeof object.leftoversSettled !== "boolean" || typeof object.leftoversSuspected !== "boolean" || (object.leftoversSettled && object.leftoversSuspected)) fail("build holds are invalid");
+  const list = (value: unknown) => {
+    if (!Array.isArray(value) || value.length > PREVIEW_BUILD_HOLDS_MAX_V1) fail("build holds are invalid");
+    return (value as unknown[]).map(entry => {
+      const hold = requireObject(entry, "build hold");
+      exactKeys(hold, ["holdId", "chatId"]);
+      if (typeof hold.holdId !== "string" || !HOLD_ID.test(hold.holdId)) fail("holdId is invalid");
+      return { holdId: hold.holdId as string, chatId: id(hold.chatId, "chatId") };
+    });
+  };
+  return { holds: list(object.holds), pending: list(object.pending), leftoversSettled: object.leftoversSettled as boolean, leftoversSuspected: object.leftoversSuspected as boolean };
+}
+export function validatePreviewBuildHoldsResultV1(value: unknown): PreviewBuildHoldsResultV1 {
+  const object = requireObject(value, "preview build holds result");
+  exactKeys(object, ["held", "blocking"]);
+  if (!Number.isSafeInteger(object.held) || (object.held as number) < 0 || (object.held as number) > PREVIEW_BUILD_HOLDS_MAX_V1 || typeof object.blocking !== "boolean") fail("build holds result is invalid");
+  return { held: object.held as number, blocking: object.blocking as boolean };
 }
 export function validatePreviewBuildReserveResultV1(value: unknown): PreviewBuildReserveResultV1 {
   const object = requireObject(value, "preview build reserve result");
@@ -452,9 +487,9 @@ export function validatePreviewBuildReserveResultV1(value: unknown): PreviewBuil
 }
 export function validatePreviewBuildReleaseRequestV1(value: unknown): PreviewBuildReleaseRequestV1 {
   const object = requireObject(value, "preview build release request");
-  exactKeys(object, ["holdId"]);
+  exactKeys(object, ["holdId", "chatId"]);
   if (typeof object.holdId !== "string" || !HOLD_ID.test(object.holdId)) fail("holdId is invalid");
-  return { holdId: object.holdId as string };
+  return { holdId: object.holdId as string, chatId: id(object.chatId, "chatId") };
 }
 export function validatePreviewBuildReleaseResultV1(value: unknown, request: PreviewBuildReleaseRequestV1): PreviewBuildReleaseResultV1 {
   const object = requireObject(value, "preview build release result");
@@ -541,7 +576,12 @@ export type PreviewBuildIpcRequestV1 =
   | { action: "start"; projectId: string; chatId: string; step: PreviewBuildStepV1 }
   | { action: "cancel"; projectId: string; chatId: string }
   /** The job's state and its log lines from `cursor` on. */
-  | { action: "status"; projectId: string; chatId: string; cursor: number };
+  | { action: "status"; projectId: string; chatId: string; cursor: number }
+  /** Whether a build an earlier app run left may still be writing (PR #25
+   * re-review B2): main could not prove its processes ended. */
+  | { action: "leftovers"; projectId: string; chatId: string }
+  /** The person says those processes are gone (after main's own box). */
+  | { action: "confirmLeftovers"; projectId: string; chatId: string };
 
 /** What the page may know of a plan: the commands as shown, never the folder. */
 export interface PreviewBuildPlanViewV1 {
@@ -579,7 +619,11 @@ export const PREVIEW_BUILD_START_OUTCOMES_V1: readonly PreviewBuildStartOutcomeV
 export type PreviewBuildIpcResultV1 =
   | { action: "plan"; plan: PreviewBuildPlanViewV1; job: PreviewBuildJobViewV1 }
   | { action: "start"; outcome: PreviewBuildStartOutcomeV1; job: PreviewBuildJobViewV1 }
-  | { action: "cancel" | "status"; job: PreviewBuildJobViewV1 };
+  | { action: "cancel" | "status"; job: PreviewBuildJobViewV1 }
+  /** `unconfirmed`: an earlier run's build may still write and the engine
+   * keeps tasks blocked for it; `confirmed`: answered to confirmLeftovers. */
+  | { action: "leftovers"; unconfirmed: boolean }
+  | { action: "confirmLeftovers"; confirmed: boolean; unconfirmed: boolean };
 
 function step(value: unknown): PreviewBuildStepV1 {
   if (value !== "install" && value !== "build") fail("build step is invalid");
@@ -589,7 +633,7 @@ function step(value: unknown): PreviewBuildStepV1 {
 export function validatePreviewBuildIpcRequestV1(value: unknown): PreviewBuildIpcRequestV1 {
   const object = requireObject(value, "preview build request");
   switch (object.action) {
-    case "plan": case "cancel":
+    case "plan": case "cancel": case "leftovers": case "confirmLeftovers":
       exactKeys(object, ["action", "projectId", "chatId"]);
       return { action: object.action, projectId: id(object.projectId, "projectId"), chatId: id(object.chatId, "chatId") };
     case "start":
@@ -657,6 +701,14 @@ export function validatePreviewBuildIpcResultV1(value: unknown, request: Preview
       exactKeys(object, ["action", "outcome", "job"]);
       if (!(PREVIEW_BUILD_START_OUTCOMES_V1 as readonly unknown[]).includes(object.outcome)) fail("start outcome is invalid");
       return { action: "start", outcome: object.outcome as PreviewBuildStartOutcomeV1, job: validatePreviewBuildJobViewV1(object.job) };
+    case "leftovers":
+      exactKeys(object, ["action", "unconfirmed"]);
+      if (typeof object.unconfirmed !== "boolean") fail("leftovers is invalid");
+      return { action: "leftovers", unconfirmed: object.unconfirmed as boolean };
+    case "confirmLeftovers":
+      exactKeys(object, ["action", "confirmed", "unconfirmed"]);
+      if (typeof object.confirmed !== "boolean" || typeof object.unconfirmed !== "boolean") fail("leftovers confirmation is invalid");
+      return { action: "confirmLeftovers", confirmed: object.confirmed as boolean, unconfirmed: object.unconfirmed as boolean };
     default:
       exactKeys(object, ["action", "job"]);
       return { action: request.action, job: validatePreviewBuildJobViewV1(object.job) };
@@ -669,4 +721,6 @@ export interface M5PreviewBuildBridgeV1 {
   start(input: { projectId: string; chatId: string; step: PreviewBuildStepV1 }): Promise<Extract<PreviewBuildIpcResultV1, { action: "start" }>>;
   cancel(input: { projectId: string; chatId: string }): Promise<{ job: PreviewBuildJobViewV1 }>;
   status(input: { projectId: string; chatId: string; cursor: number }): Promise<{ job: PreviewBuildJobViewV1 }>;
+  leftovers(input: { projectId: string; chatId: string }): Promise<Extract<PreviewBuildIpcResultV1, { action: "leftovers" }>>;
+  confirmLeftovers(input: { projectId: string; chatId: string }): Promise<Extract<PreviewBuildIpcResultV1, { action: "confirmLeftovers" }>>;
 }

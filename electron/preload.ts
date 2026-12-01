@@ -315,5 +315,7 @@ const previewBuildBridge: M5PreviewBuildBridgeV1 = Object.freeze({
   start: (input: Parameters<M5PreviewBuildBridgeV1["start"]>[0]) => previewBuildCall({ ...input, action: "start" }) as ReturnType<M5PreviewBuildBridgeV1["start"]>,
   cancel: (input: { projectId: string; chatId: string }) => previewBuildCall({ ...input, action: "cancel" }) as ReturnType<M5PreviewBuildBridgeV1["cancel"]>,
   status: (input: { projectId: string; chatId: string; cursor: number }) => previewBuildCall({ ...input, action: "status" }) as ReturnType<M5PreviewBuildBridgeV1["status"]>,
+  leftovers: (input: { projectId: string; chatId: string }) => previewBuildCall({ ...input, action: "leftovers" }) as ReturnType<M5PreviewBuildBridgeV1["leftovers"]>,
+  confirmLeftovers: (input: { projectId: string; chatId: string }) => previewBuildCall({ ...input, action: "confirmLeftovers" }) as ReturnType<M5PreviewBuildBridgeV1["confirmLeftovers"]>,
 });
 contextBridge.exposeInMainWorld("m5PreviewBuild", previewBuildBridge);

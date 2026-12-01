@@ -148,6 +148,7 @@ const previewBuildManager = createPreviewBuildManager({
     return (await dialog.showMessageBox(window, { type: "question", noLink: true, defaultId: 0, cancelId: 0, ...box })).response;
   },
   korean: () => app.getLocale().toLowerCase().startsWith("ko"),
+  canAsk: () => !!mainWindow && !mainWindow.isDestroyed(),
   dataDirectory: () => m5DataDirectory(),
   hiddenFolders: () => [m5DataDirectory(), app.getPath("userData")],
   log: (label) => console.info(`m5: ${label}`),
@@ -464,7 +465,9 @@ function startSidecar(): SidecarClientV1 {
       { event: head, streamId: event.streamId, seq: event.seq }));
   });
   watchEngineFailure(client);
-  void client.start().catch(() => {
+  // A build release the stopped engine never received is sent again: the
+  // new engine restored that hold (ADE stabilization A).
+  void client.start().then(() => { if (client === sidecar) previewBuildManager.engineReady(); }).catch(() => {
     // getSystemStatus exposes a structured unavailable state. A failure after
     // the engine once worked is restarted by `watchEngineFailure`.
   });

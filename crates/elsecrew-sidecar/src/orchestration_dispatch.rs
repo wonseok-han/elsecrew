@@ -323,6 +323,8 @@ impl Sidecar {
     pub(super) fn deletion_idle(&self) -> bool {
         !self.g5.cleanup_blocked() && self.workflow_chats.is_empty() && self.agent_runtime.owned_run_ids().is_empty()
             && self.pending_agent_starts.is_empty() && self.pending_agent_cancels.is_empty()
+            // No build may be writing a workspace while files go (PR #25 re-review B2).
+            && self.preview_build_holds.is_empty()
     }
 
     /// A deleted task (or every task of a deleted project) can leave a run
@@ -2485,7 +2487,7 @@ mod tests {
         let (chat_b, _) = another_task(&mut sidecar, &root.path().join("other"), "build_b");
         let id = |chat: &Value| chat["chatId"].as_str().unwrap().to_owned();
         let reserve = |sidecar: &mut Sidecar, chat: &Value, request: &str| {
-            let response = ask(sidecar, request, "preview.buildReserve", json!({"projectId":chat["projectId"],"chatId":chat["chatId"]}));
+            let response = ask(sidecar, request, "preview.buildReserve", json!({"projectId":chat["projectId"],"chatId":chat["chatId"],"holdId":hold_name(request)}));
             assert!(response.ok, "{response:?}");
             response.result.unwrap()
         };
@@ -2515,13 +2517,395 @@ mod tests {
         assert_eq!(reserve(&mut sidecar, &chat_b, "req_hold_b")["refusal"], "busy");
         sidecar.workflow_chats.remove(&id(&chat_b));
         // Released: A's team starts.
-        let released = ask(&mut sidecar, "req_release_a", "preview.buildRelease", json!({"holdId": hold}));
+        let released = ask(&mut sidecar, "req_release_a", "preview.buildRelease", json!({"holdId": hold, "chatId": chat_a["chatId"]}));
         assert_eq!(released.result.unwrap(), json!({"holdId": hold, "released": true}));
         assert!(!sidecar.preview_build_blocks(&id(&chat_a)));
         let after = start_as(&mut sidecar, &chat_a, "req_team_a_after");
         assert!(after.ok, "{after:?}");
         // And while that team works, A cannot be reserved.
         assert_eq!(reserve(&mut sidecar, &chat_a, "req_hold_a3")["refusal"], "busy");
+    }
+
+    /// A hold name as main makes one (`pbh_` + 32 hex), from a label.
+    fn hold_name(label: &str) -> String {
+        use sha2::Digest;
+        format!("pbh_{}", &format!("{:x}", sha2::Sha256::digest(label.as_bytes()))[..32])
+    }
+
+    fn reserve_hold(sidecar: &mut Sidecar, chat: &Value, hold: &str, request: &str) -> Value {
+        let response = ask(sidecar, request, "preview.buildReserve", json!({"projectId":chat["projectId"],"chatId":chat["chatId"],"holdId":hold}));
+        assert!(response.ok, "{response:?}");
+        response.result.unwrap()
+    }
+
+    fn restart(root: &tempfile::TempDir, sidecar: Sidecar, label: &str) -> Sidecar {
+        restart_with(root, sidecar, label, || {})
+    }
+
+    /// The engine stops, `while_down` runs, and a new engine starts on the same data.
+    fn restart_with(root: &tempfile::TempDir, sidecar: Sidecar, label: &str, while_down: impl FnOnce()) -> Sidecar {
+        drop(sidecar);
+        while_down();
+        let binary = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("elsecrew-sidecar");
+        let ready = SidecarSession::new(format!("orchestration_fixture_{label}"), AgentRuntime::blocked()).ready.clone();
+        Sidecar::initialize(root.path().join("data.sqlite3"), ready, AgentRuntime::fake(binary, FakeScenario::OrchestratorDelegate), &AtomicBool::new(false)).unwrap()
+    }
+
+    /// Nothing of a build hold refuses the task any more: a team check or
+    /// start and a discard pass the hold gates (the start itself is not run:
+    /// a restarted test engine has no fake agent launcher on every runner).
+    fn assert_released(sidecar: &mut Sidecar, chat: &Value, label: &str) {
+        let id = chat["chatId"].as_str().unwrap();
+        assert!(!sidecar.preview_build_blocks(id), "{label}");
+        let start = sidecar.workflow_request(format!("{label}_start"), "run.startAgent", json!({"chatId": id, "roleId": "coordinator", "inputMessageIds": [], "expectedCapabilityFingerprint": "x"}));
+        assert!(sidecar.preview_build_refusal(&start).is_none(), "{label}: start");
+        let mut discard = sidecar.workflow_request(format!("{label}_discard"), "project.catalog", json!({"action":"inspectChatDiscard"}));
+        for key in ["chatId", "taskId", "projectId", "worktreeId", "workspaceIdentity"] { discard.params[key] = chat[key].clone(); }
+        assert!(sidecar.write_refusal(&discard).is_none(), "{label}: discard");
+    }
+
+    fn sync_holds(sidecar: &mut Sidecar, holds: &[(&str, &Value)], settled: bool, request: &str) -> ResponseV1 {
+        let holds: Vec<_> = holds.iter().map(|(hold, chat)| json!({"holdId": hold, "chatId": chat["chatId"]})).collect();
+        ask(sidecar, request, "preview.buildHolds", json!({"holds": holds, "pending": [], "leftoversSettled": settled, "leftoversSuspected": false}))
+    }
+
+    /// ADE stabilization A: the engine stops and main starts it again while
+    /// main still runs a build (PR #22 kept the hold only in memory). The new
+    /// engine restores the hold before it answers anything: the task's team
+    /// still cannot start. Main's list keeps it; its release frees it.
+    #[test]
+    fn a_build_hold_outlives_an_engine_restart_of_the_same_app() {
+        let (root, mut sidecar, _) = service();
+        let (chat_a, _) = another_task(&mut sidecar, &root.path().join("source"), "restart_a");
+        let id = chat_a["chatId"].as_str().unwrap().to_owned();
+        let hold = hold_name("restart");
+        assert_eq!(reserve_hold(&mut sidecar, &chat_a, &hold, "req_hold_restart")["holdId"], hold.as_str());
+        let file = root.path().join("preview-build-holds-v1.json");
+        assert!(file.exists(), "written before main may start the build");
+        let mut sidecar = restart(&root, sidecar, "restarted");
+        assert!(sidecar.preview_build_blocks(&id), "restored before any request");
+        let refused = start_as(&mut sidecar, &chat_a, "req_team_after_restart");
+        assert_eq!(refused.error.as_ref().map(|e| e.code.as_str()), Some("orchestrationBusy"), "{refused:?}");
+        assert_eq!(reserve_hold(&mut sidecar, &chat_a, &hold_name("other"), "req_hold_again")["refusal"], "busy");
+        // Main's list after the start names it: still held.
+        let synced = sync_holds(&mut sidecar, &[(&hold, &chat_a)], true, "req_sync_restart");
+        assert_eq!(synced.result.unwrap(), json!({"held": 1, "blocking": false}));
+        assert!(sidecar.preview_build_blocks(&id));
+        let released = ask(&mut sidecar, "req_release_restart", "preview.buildRelease", json!({"holdId": hold, "chatId": chat_a["chatId"]}));
+        assert_eq!(released.result.unwrap(), json!({"holdId": hold, "released": true}));
+        assert!(!sidecar.preview_build_blocks(&id) && !file.exists());
+        assert_released(&mut sidecar, &chat_a, "req_team_released");
+    }
+
+    /// PR #25 review B1 (fault injection): the engine wrote the hold and
+    /// stopped before main had the answer. Main named the hold, so it still
+    /// releases it — or, if its list after the restart leaves it out, the
+    /// new engine drops it. A reserve asked again with the same name answers
+    /// the same; the name cannot be taken for another task.
+    #[test]
+    fn a_hold_whose_reserve_answer_was_lost_is_released_by_its_name() {
+        let (root, mut sidecar, _) = service();
+        let (chat_a, _) = another_task(&mut sidecar, &root.path().join("source"), "lost_a");
+        let (chat_b, _) = another_task(&mut sidecar, &root.path().join("other"), "lost_b");
+        let id = chat_a["chatId"].as_str().unwrap().to_owned();
+        let hold = hold_name("lost");
+        reserve_hold(&mut sidecar, &chat_a, &hold, "req_hold_lost");
+        // The same request again (a retry): the same answer, nothing new.
+        assert_eq!(reserve_hold(&mut sidecar, &chat_a, &hold, "req_hold_lost_again")["holdId"], hold.as_str());
+        let taken = ask(&mut sidecar, "req_hold_taken", "preview.buildReserve", json!({"projectId":chat_b["projectId"],"chatId":chat_b["chatId"],"holdId":hold}));
+        assert_eq!(taken.result.unwrap()["refusal"], "busy", "a name cannot move to another task (a definite answer)");
+        // Nor can another task's release free it (PR #25 re-review B1).
+        let foreign = ask(&mut sidecar, "req_release_taken", "preview.buildRelease", json!({"holdId": hold, "chatId": chat_b["chatId"]}));
+        assert_eq!(foreign.result.unwrap()["released"], false);
+        assert!(sidecar.preview_build_blocks(&id));
+        // The answer never reached main: the engine stops.
+        let mut sidecar = restart(&root, sidecar, "lost_release");
+        assert!(sidecar.preview_build_blocks(&id));
+        let released = ask(&mut sidecar, "req_release_lost", "preview.buildRelease", json!({"holdId": hold, "chatId": chat_a["chatId"]}));
+        assert_eq!(released.result.unwrap(), json!({"holdId": hold, "released": true}));
+        assert!(!sidecar.preview_build_blocks(&id));
+        // Or main's list after the restart, which never held it, drops it.
+        reserve_hold(&mut sidecar, &chat_a, &hold, "req_hold_lost_2");
+        let mut sidecar = restart(&root, sidecar, "lost_sync");
+        assert!(sidecar.preview_build_blocks(&id));
+        assert_eq!(sync_holds(&mut sidecar, &[], true, "req_sync_lost").result.unwrap(), json!({"held": 0, "blocking": false}));
+        assert!(!sidecar.preview_build_blocks(&id));
+        assert_released(&mut sidecar, &chat_a, "req_team_lost");
+    }
+
+    /// PR #25 review B2 (fault injection): a record the new engine cannot
+    /// read, or holds an earlier app run left, keep blocking — every task, or
+    /// the tasks those holds name — with a refusal that says why. Main's list
+    /// brings its own holds back; the block goes only once main says every
+    /// process an earlier build left has ended.
+    #[test]
+    fn holds_a_new_engine_cannot_confirm_keep_blocking_until_the_app_settles_them() {
+        let (root, mut sidecar, _) = service();
+        let (chat_a, _) = another_task(&mut sidecar, &root.path().join("source"), "unknown_a");
+        let (chat_b, _) = another_task(&mut sidecar, &root.path().join("other"), "unknown_b");
+        let a = chat_a["chatId"].as_str().unwrap().to_owned();
+        let b = chat_b["chatId"].as_str().unwrap().to_owned();
+        let file = root.path().join("preview-build-holds-v1.json");
+        let hold = hold_name("unknown");
+        reserve_hold(&mut sidecar, &chat_a, &hold, "req_hold_unknown");
+        // The record is damaged while the engine is down.
+        std::fs::write(&file, b"{damaged").unwrap();
+        let mut sidecar = restart(&root, sidecar, "unknown");
+        for chat in [&a, &b] { assert!(sidecar.preview_build_blocks(chat), "every task: {chat}"); }
+        let refused = start_as(&mut sidecar, &chat_b, "req_team_unknown");
+        assert_eq!(refused.error.as_ref().map(|e| e.code.as_str()), Some("orchestrationBusy"));
+        assert!(refused.error.as_ref().unwrap().detail.contains("from before the engine restarted"), "says why: {refused:?}");
+        let discard = ask_catalog(&mut sidecar, "req_discard_unknown", "inspectChatDiscard", &chat_b, json!({}));
+        assert!(!discard.ok, "writes wait too");
+        // Main still has its build and an earlier build may live: still blocked.
+        assert_eq!(sync_holds(&mut sidecar, &[(&hold, &chat_a)], false, "req_sync_unknown").result.unwrap(), json!({"held": 1, "blocking": true}));
+        assert!(sidecar.preview_build_blocks(&b));
+        // Every earlier process gone: only main's own hold blocks.
+        assert_eq!(sync_holds(&mut sidecar, &[(&hold, &chat_a)], true, "req_sync_unknown_2").result.unwrap(), json!({"held": 1, "blocking": false}));
+        assert!(sidecar.preview_build_blocks(&a) && !sidecar.preview_build_blocks(&b));
+        // An earlier app run's hold (another owner wrote it): it blocks its
+        // task (and tasks whose writes meet it) until settled.
+        let other = elsecrew_core::proctree::ProcIdentity { pid: 1_234_567, start_us: 42 };
+        let earlier = crate::preview_build_holds::Holds { mine: [(hold_name("earlier"), b.clone())].into(), ..Default::default() };
+        let mut sidecar = restart_with(&root, sidecar, "earlier", || {
+            crate::preview_build_holds::HoldFile::with_owner(root.path(), Some(other)).save(&earlier).unwrap();
+        });
+        assert!(sidecar.preview_build_blocks(&b) && !sidecar.preview_build_blocks(&a));
+        assert_eq!(sync_holds(&mut sidecar, &[], false, "req_sync_earlier").result.unwrap(), json!({"held": 0, "blocking": true}));
+        assert!(sidecar.preview_build_blocks(&b), "a leftover may still write");
+        assert_eq!(sync_holds(&mut sidecar, &[], true, "req_sync_earlier_2").result.unwrap(), json!({"held": 0, "blocking": false}));
+        assert!(!sidecar.preview_build_blocks(&b) && !file.exists());
+    }
+
+    /// PR #25 review I1 (fault injection): a release that cannot be written
+    /// is not made: the answer is an error (main sends it again), the hold
+    /// still blocks, also after a restart, and the retry frees it.
+    #[test]
+    fn an_unwritten_release_keeps_the_hold_and_a_retry_frees_it() {
+        let (root, mut sidecar, _) = service();
+        let (chat_a, _) = another_task(&mut sidecar, &root.path().join("source"), "unwritten_a");
+        let id = chat_a["chatId"].as_str().unwrap().to_owned();
+        let hold = hold_name("unwritten");
+        reserve_hold(&mut sidecar, &chat_a, &hold, "req_hold_unwritten");
+        sidecar.build_hold_file.fail_writes.set(true);
+        let failed = ask(&mut sidecar, "req_release_unwritten", "preview.buildRelease", json!({"holdId": hold, "chatId": chat_a["chatId"]}));
+        assert!(!failed.ok, "{failed:?}");
+        assert!(sidecar.preview_build_blocks(&id));
+        // A reserve that cannot be written is refused, not held.
+        assert_eq!(reserve_hold(&mut sidecar, &chat_a, &hold_name("unwritten_2"), "req_hold_unwritten_2")["refusal"], "busy");
+        let mut sidecar = restart(&root, sidecar, "unwritten");
+        assert!(sidecar.preview_build_blocks(&id), "still on record");
+        let released = ask(&mut sidecar, "req_release_unwritten_retry", "preview.buildRelease", json!({"holdId": hold, "chatId": chat_a["chatId"]}));
+        assert_eq!(released.result.unwrap(), json!({"holdId": hold, "released": true}));
+        assert!(!sidecar.preview_build_blocks(&id));
+    }
+
+    /// PR #25 re-review B1 (property): reserve, refusal, release, the hold
+    /// list, an answer lost on the way and an engine restart, in a random
+    /// order over many seeds, with main following its rules (a hold it has
+    /// no answer for is sent as `pending`; one whose answer was lost is
+    /// released by name; each new engine gets main's list). Invariants after
+    /// every step: every live build's task stays protected; and once the
+    /// builds end and main's messages get through, nothing stays held.
+    #[test]
+    fn build_holds_converge_whatever_order_reserves_refusals_releases_syncs_and_restarts_come() {
+        let (root, mut sidecar, _) = service();
+        let (chat_a, _) = another_task(&mut sidecar, &root.path().join("source"), "prop_a");
+        let (chat_c, _) = another_task(&mut sidecar, &root.path().join("source"), "prop_c");
+        let (chat_b, _) = another_task(&mut sidecar, &root.path().join("other"), "prop_b");
+        let chats = [chat_a, chat_b, chat_c];
+        let id = |chat: &Value| chat["chatId"].as_str().unwrap().to_owned();
+        let mut engine = Some(sidecar);
+        let mut seq = 0u32;
+        let mut next = |label: &str| { seq += 1; format!("req_prop_{label}_{seq}") };
+        let list = |map: &BTreeMap<String, usize>| map.iter().map(|(hold, chat)| json!({"holdId": hold, "chatId": chats[*chat]["chatId"]})).collect::<Vec<_>>();
+        for seed in 1..=6u64 {
+            let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            let mut roll = |n: u64| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; state % n };
+            // Main's view: builds running (hold → task), holds to release by name.
+            let mut builds: BTreeMap<String, usize> = BTreeMap::new();
+            let mut unreleased: BTreeMap<String, usize> = BTreeMap::new();
+            // Main's word on an earlier run's builds in each list (PR #25
+            // re-review B2): settled, suspected (one may still write), or
+            // neither; suspected holds until a settled list.
+            let mut suspect = false;
+            for step in 0..28 {
+                let sidecar = engine.as_mut().unwrap();
+                let chat = roll(3) as usize;
+                let (settled, suspected) = match roll(3) { 0 => (true, false), 1 => (false, true), _ => (false, false) };
+                let hold = hold_name(&format!("prop_{seed}_{step}"));
+                let reserve = |sidecar: &mut Sidecar, label: String| ask(sidecar, &label, "preview.buildReserve",
+                    json!({"projectId": chats[chat]["projectId"], "chatId": chats[chat]["chatId"], "holdId": hold}));
+                match roll(8) {
+                    // A reserve answered: held → the build runs; busy → nothing.
+                    0 | 1 => {
+                        let answer = reserve(sidecar, next("reserve")).result.unwrap();
+                        if answer["holdId"] == hold.as_str() { builds.insert(hold.clone(), chat); }
+                    }
+                    // The hold list arrives before the reserve (main sends the
+                    // reserve as pending): nothing is made by the list.
+                    2 => {
+                        let sync = json!({"holds": list(&builds), "pending": [{"holdId": hold, "chatId": chats[chat]["chatId"]}], "leftoversSettled": settled, "leftoversSuspected": suspected});
+                        assert!(ask(sidecar, &next("sync_first"), "preview.buildHolds", sync).ok);
+                        suspect = !settled && (suspect || suspected);
+                        let answer = reserve(sidecar, next("reserve_after")).result.unwrap();
+                        if answer["holdId"] == hold.as_str() { builds.insert(hold.clone(), chat); }
+                    }
+                    // The list arrives after the reserve but before main has
+                    // its answer: a granted hold stays, a refused one never appears.
+                    3 => {
+                        let answer = reserve(sidecar, next("reserve_first")).result.unwrap();
+                        let sync = json!({"holds": list(&builds), "pending": [{"holdId": hold, "chatId": chats[chat]["chatId"]}], "leftoversSettled": settled, "leftoversSuspected": suspected});
+                        assert!(ask(sidecar, &next("sync_between"), "preview.buildHolds", sync).ok);
+                        suspect = !settled && (suspect || suspected);
+                        if answer["holdId"] == hold.as_str() { builds.insert(hold.clone(), chat); }
+                    }
+                    // A refusal forced (a team works on the task) racing the list.
+                    4 => {
+                        sidecar.workflow_chats.insert(id(&chats[chat]));
+                        let answer = reserve(sidecar, next("reserve_denied")).result.unwrap();
+                        assert_eq!(answer["refusal"], "busy");
+                        let sync = json!({"holds": list(&builds), "pending": [{"holdId": hold, "chatId": chats[chat]["chatId"]}], "leftoversSettled": settled, "leftoversSuspected": suspected});
+                        assert!(ask(sidecar, &next("sync_denied"), "preview.buildHolds", sync).ok);
+                        suspect = !settled && (suspect || suspected);
+                        sidecar.workflow_chats.remove(&id(&chats[chat]));
+                    }
+                    // The answer is lost: main never builds and releases by name.
+                    5 => {
+                        let _ = reserve(sidecar, next("reserve_lost"));
+                        unreleased.insert(hold.clone(), chat);
+                    }
+                    // A build ends: its release goes out (sometimes lost too).
+                    6 => {
+                        if let Some(done) = builds.keys().nth(roll(builds.len().max(1) as u64) as usize).cloned() {
+                            let chat = builds.remove(&done).unwrap();
+                            if roll(2) == 0 { unreleased.insert(done, chat); }
+                            else { assert!(ask(sidecar, &next("release"), "preview.buildRelease", json!({"holdId": done, "chatId": chats[chat]["chatId"]})).ok); }
+                        }
+                    }
+                    // The engine restarts; main's list follows.
+                    _ => {
+                        let restarted = restart(&root, engine.take().unwrap(), &format!("prop_{seed}_{step}"));
+                        engine = Some(restarted);
+                        let sync = json!({"holds": list(&builds), "pending": [], "leftoversSettled": settled, "leftoversSuspected": suspected});
+                        assert!(ask(engine.as_mut().unwrap(), &next("sync_restart"), "preview.buildHolds", sync).ok);
+                        suspect = !settled && (suspect || suspected);
+                    }
+                }
+                let sidecar = engine.as_mut().unwrap();
+                // Releases by name get through now and then (each a definite answer).
+                if roll(3) == 0 {
+                    for (hold, chat) in std::mem::take(&mut unreleased) {
+                        assert!(ask(sidecar, &next("release_late"), "preview.buildRelease", json!({"holdId": hold, "chatId": chats[chat]["chatId"]})).ok);
+                    }
+                }
+                // Each live build keeps its own hold, by its name (not only
+                // some protection of its task).
+                for (hold, chat) in &builds {
+                    assert_eq!(sidecar.preview_build_holds.mine.get(hold), Some(&id(&chats[*chat])), "seed {seed} step {step}: a live build lost its hold");
+                }
+                // While main suspects an earlier build, every task is held.
+                if suspect {
+                    assert!(sidecar.preview_build_holds.unknown, "seed {seed} step {step}: suspected, yet the engine let go");
+                    for chat in &chats { assert!(sidecar.preview_build_blocks(&id(chat)), "seed {seed} step {step}"); }
+                }
+                // No ghost: every hold the engine keeps is one main still
+                // knows of (a build's, or one it will release by name).
+                for hold in sidecar.preview_build_holds.mine.keys() {
+                    assert!(builds.contains_key(hold) || unreleased.contains_key(hold), "seed {seed} step {step}: the engine keeps {hold} main does not know of");
+                }
+            }
+            // Every build ends and main's messages get through: nothing stays.
+            let sidecar = engine.as_mut().unwrap();
+            for (hold, chat) in std::mem::take(&mut builds).into_iter().chain(std::mem::take(&mut unreleased)) {
+                assert!(ask(sidecar, &next("release_end"), "preview.buildRelease", json!({"holdId": hold, "chatId": chats[chat]["chatId"]})).ok);
+            }
+            let sync = json!({"holds": [], "pending": [], "leftoversSettled": true, "leftoversSuspected": false});
+            assert!(ask(sidecar, &next("sync_end"), "preview.buildHolds", sync).ok);
+            assert!(sidecar.preview_build_holds.is_empty(), "seed {seed}: left {:?}", sidecar.preview_build_holds);
+            for chat in &chats { assert!(!sidecar.preview_build_blocks(&id(chat)), "seed {seed}"); }
+        }
+    }
+
+    /// PR #25 re-review B2: a task or project a build hold touches cannot be
+    /// deleted (the deletion is not recorded), and no deletion's files go
+    /// while any build hold exists.
+    #[test]
+    fn a_task_a_build_holds_cannot_be_deleted_and_no_files_go_meanwhile() {
+        let (root, mut sidecar, _) = service();
+        let (chat_a, _) = another_task(&mut sidecar, &root.path().join("source"), "del_a");
+        let hold = hold_name("delete");
+        reserve_hold(&mut sidecar, &chat_a, &hold, "req_hold_delete");
+        let chat = ask_catalog_raw(&mut sidecar, "req_delete_chat", json!({"action":"deleteChat","projectId":chat_a["projectId"],"chatId":chat_a["chatId"],"confirmed":true}));
+        assert!(!chat.ok && chat.error.as_ref().unwrap().detail.contains("stop it before deleting"), "{chat:?}");
+        let project = ask_catalog_raw(&mut sidecar, "req_delete_project", json!({"action":"deleteProject","projectId":chat_a["projectId"],"confirmed":true}));
+        assert!(!project.ok, "{project:?}");
+        assert!(!sidecar.deletion_idle(), "files wait while a build hold exists");
+        assert!(ask(&mut sidecar, "req_release_delete", "preview.buildRelease", json!({"holdId": hold, "chatId": chat_a["chatId"]})).ok);
+        assert!(sidecar.deletion_idle());
+        let chat = ask_catalog_raw(&mut sidecar, "req_delete_chat_after", json!({"action":"deleteChat","projectId":chat_a["projectId"],"chatId":chat_a["chatId"],"confirmed":true}));
+        assert!(chat.ok, "{chat:?}");
+    }
+
+    /// PR #25 re-review B2 (4): main suspects an earlier run's build may
+    /// still write while the engine's own record names nothing (lost). The
+    /// engine then holds every task, keeps holding across lists that do not
+    /// settle it and across its own restart, refuses deletions, and lets go
+    /// only on main's settled list. Settled and suspected at once is refused.
+    #[test]
+    fn a_suspected_earlier_build_holds_every_task_until_main_settles_it() {
+        let (root, mut sidecar, _) = service();
+        let (chat_a, _) = another_task(&mut sidecar, &root.path().join("source"), "sus_a");
+        let (chat_b, _) = another_task(&mut sidecar, &root.path().join("other"), "sus_b");
+        let id = |chat: &Value| chat["chatId"].as_str().unwrap().to_owned();
+        let leftovers = |sidecar: &mut Sidecar, request: &str, settled: bool, suspected: bool| ask(sidecar, request, "preview.buildHolds",
+            json!({"holds": [], "pending": [], "leftoversSettled": settled, "leftoversSuspected": suspected}));
+        assert!(!leftovers(&mut sidecar, "req_sus_both", true, true).ok, "settled and suspected at once");
+        assert!(!sidecar.preview_build_blocks(&id(&chat_a)), "nothing on record: nothing blocks");
+        let answer = leftovers(&mut sidecar, "req_sus", false, true);
+        assert_eq!(answer.result.unwrap(), json!({"held": 0, "blocking": true}));
+        for chat in [&chat_a, &chat_b] { assert!(sidecar.preview_build_blocks(&id(chat))); }
+        assert_eq!(reserve_hold(&mut sidecar, &chat_a, &hold_name("sus"), "req_sus_reserve")["refusal"], "busy");
+        let deleted = ask_catalog_raw(&mut sidecar, "req_sus_delete", json!({"action":"deleteChat","projectId":chat_b["projectId"],"chatId":chat_b["chatId"],"confirmed":true}));
+        assert!(!deleted.ok, "{deleted:?}");
+        assert!(!sidecar.deletion_idle());
+        // Neither settled nor suspected (main cannot tell): still held.
+        assert_eq!(leftovers(&mut sidecar, "req_sus_unproven", false, false).result.unwrap()["blocking"], true);
+        // The engine restarts: still held (written down).
+        let mut sidecar = restart(&root, sidecar, "suspected");
+        assert!(sidecar.preview_build_blocks(&id(&chat_b)));
+        assert_eq!(leftovers(&mut sidecar, "req_sus_after", false, false).result.unwrap()["blocking"], true);
+        // Main settles it: released.
+        assert_eq!(leftovers(&mut sidecar, "req_sus_settled", true, false).result.unwrap(), json!({"held": 0, "blocking": false}));
+        assert_released(&mut sidecar, &chat_a, "req_sus_released");
+        assert!(sidecar.deletion_idle());
+    }
+
+    /// PR #25 re-review round 4 (3): a first suspicion that cannot be
+    /// written still holds every task at once (main sends the list again);
+    /// a settled list that cannot be written lets nothing go.
+    #[test]
+    fn a_suspicion_holds_in_memory_even_when_it_cannot_be_written() {
+        let (root, mut sidecar, _) = service();
+        let (chat_a, _) = another_task(&mut sidecar, &root.path().join("source"), "unw_a");
+        let id = chat_a["chatId"].as_str().unwrap().to_owned();
+        let leftovers = |sidecar: &mut Sidecar, request: &str, settled: bool, suspected: bool| ask(sidecar, request, "preview.buildHolds",
+            json!({"holds": [], "pending": [], "leftoversSettled": settled, "leftoversSuspected": suspected}));
+        sidecar.build_hold_file.fail_writes.set(true);
+        let failed = leftovers(&mut sidecar, "req_unw_suspect", false, true);
+        assert!(!failed.ok, "{failed:?}");
+        assert!(sidecar.preview_build_blocks(&id), "held although unwritten");
+        assert!(!sidecar.deletion_idle());
+        let settled = leftovers(&mut sidecar, "req_unw_settle", true, false);
+        assert!(!settled.ok, "{settled:?}");
+        assert!(sidecar.preview_build_blocks(&id), "an unwritten settle lets nothing go");
+        sidecar.build_hold_file.fail_writes.set(false);
+        assert_eq!(leftovers(&mut sidecar, "req_unw_settle_again", true, false).result.unwrap()["blocking"], false);
+        assert!(!sidecar.preview_build_blocks(&id));
+    }
+
+    fn ask_catalog_raw(sidecar: &mut Sidecar, id: &str, params: Value) -> ResponseV1 {
+        ask(sidecar, id, "project.catalog", params)
     }
 
     /// PR #20 review B3: a later team of the same task that waits its turn

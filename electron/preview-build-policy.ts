@@ -327,6 +327,18 @@ export interface PreviewBuildConsentV1 {
   /** Asked again: what was agreed changed before it ran. */
   changed: boolean;
 }
+/** main's box for the person's way out (PR #25 re-review B2): nothing could
+ * prove that a build an earlier app run left has ended. Button 1 releases. */
+export function previewBuildLeftoversBox(korean: boolean): PreviewBuildBoxV1 {
+  return korean
+    ? { message: "이전에 돌던 빌드가 끝났는지 확인할 수 없어요.",
+      detail: "앱이 끝날 때 돌던 빌드 프로그램이 아직 작업 공간에 파일을 쓰고 있을 수 있어서, 그동안 팀 작업·저장·합치기·삭제를 막고 있어요. 컴퓨터를 다시 시작했거나 그 프로그램이 끝난 것을 활성 상태 보기 등으로 직접 확인했다면 해제할 수 있어요.",
+      buttons: ["취소", "끝난 것을 확인했어요"] }
+    : { message: "Cannot confirm that an earlier build has ended.",
+      detail: "A build program that was running when the app last ended may still be writing to a workspace, so team work, saving, merging and deleting are held. If you restarted the computer or checked that the program has ended (for example in Activity Monitor), you can release them.",
+      buttons: ["Cancel", "I checked, it has ended"] };
+}
+
 export function previewBuildConsentBox(consent: PreviewBuildConsentV1, korean: boolean): PreviewBuildBoxV1 {
   const install = consent.step === "install";
   const line = (text: string) => previewBuildLine(text);
