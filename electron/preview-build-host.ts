@@ -26,6 +26,8 @@ export interface PreviewBuildHostOptionsV1 {
   /** Folders a job may never read or write (the app's own data). */
   hiddenFolders(): string[];
   log(label: string): void;
+  /** A window can show main's box now. */
+  canAsk?(): boolean;
 }
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
@@ -144,6 +146,7 @@ export function createPreviewBuildManager(options: PreviewBuildHostOptionsV1): P
     sidecar: options.sidecar,
     confirm: async (consent) => (await options.ask(previewBuildConsentBox(consent, options.korean()))) === 1,
     confirmLeftovers: async () => (await options.ask(previewBuildLeftoversBox(options.korean()))) === 1,
+    ...(options.canAsk ? { canAsk: options.canAsk } : {}),
     findTools: findPreviewBuildTools,
     // The sidecar's recorded folder, as it is: a real directory, no link on the way.
     isWorkspaceFolder: (path) => {

@@ -1241,7 +1241,9 @@ test("PR #25 re-review B2 (property): main never settles, and the engine never l
     const started: [string, string] = [roll(2) ? "immortal" : "t900", roll(2) ? "immortal" : "t901"];
     // The record on disk (text, read with the app's own reader) and the computer.
     // Each kind of record in turn: as written, gone, each kind of damage.
-    const kinds = [JSON.stringify(earlier(started)), null, ...DAMAGED];
+    // A job caught between its start and its first look: its leader alone.
+    const leaderOnly = JSON.stringify([{ leader: 900, leaderStarted: started[0], processes: [] }]);
+    const kinds = [JSON.stringify(earlier(started)), leaderOnly, null, ...DAMAGED];
     let file: string | null = kinds[seed % kinds.length]!;
     let lastValid = JSON.stringify(earlier(started));
     let listFails = roll(3) === 0, probeFails = false, yes = false;
@@ -1249,13 +1251,16 @@ test("PR #25 re-review B2 (property): main never settles, and the engine never l
     let read = false, blindYes = false;
     // The engine (work_scope.rs): its own record may name the earlier hold, or be lost.
     let engine = { stale: roll(2) === 0, unknown: false };
+    // Every other seed with building off here (PR #25 re-review round 4).
+    const enabled = seed % 2 === 0;
     const r = runner({
+      enabled,
       processes: () => { if (listFails) throw new Error("ps failed"); return [...r.table].map(([pid, entry]) => ({ pid, ...entry })); },
       isAlive: (pid, start) => probeFails || r.table.get(pid)?.started === start,
       loadRunning: () => {
         if (file === null) return null;
         const records = parsePreviewRunningRecordsV1(file);
-        if (records.some(record => record.processes.some(entry => entry.pid === 900 || entry.pid === 901))) read = true;
+        if (records.some(record => record.leader === 900 || record.processes.some(entry => entry.pid === 900 || entry.pid === 901))) read = true;
         return records;
       },
       saveRunning: (records) => { file = JSON.stringify(records); lastValid = file; },
@@ -1292,19 +1297,107 @@ test("PR #25 re-review B2 (property): main never settles, and the engine never l
         case 6: probeFails = !probeFails; break;
         case 7: r.table.delete(roll(2) ? 900 : 901); break;
         case 8: yes = roll(2) === 0; await r.manager.request({ action: "confirmLeftovers", projectId: "p", chatId: "c1" }); break;
-        default: await r.ask("start", "c1", { step: "build" }).then(answer => { if (answer.outcome === "started") r.children.at(-1)!.emit("close", 0); });
+        default: await r.ask("start", "c1", { step: "build" }).then(answer => { if (answer.outcome === "started") r.children.at(-1)!.emit("close", 0); }, () => assert.ok(!enabled));
       }
       await turn();
       check(`step ${step}`);
     }
-    // Everything ends and can be read: settled, unless the person was asked
-    // about nothing main could see (then their yes stands).
+    // Everything ends, the list can be read, and the person says yes (what
+    // main could not see stays theirs to say): settled, and the engine lets go.
     r.table.delete(900); r.table.delete(901);
     listFails = false; probeFails = false;
-    if (file === null || DAMAGED.includes(file)) { yes = true; await r.manager.request({ action: "confirmLeftovers", projectId: "p", chatId: "c1" }); }
+    yes = true;
+    await r.manager.request({ action: "confirmLeftovers", projectId: "p", chatId: "c1" });
     void r.manager.engineReady();
     await turn();
     check("end");
-    assert.equal((r.syncs as Sync[]).at(-1)!.leftoversSuspected, false, `seed ${seed}: nothing lives yet the engine is still told so`);
+    // The end state: settled, and the engine lets go of everything.
+    assert.deepEqual([(r.syncs as Sync[]).at(-1)!.leftoversSettled, (r.syncs as Sync[]).at(-1)!.leftoversSuspected], [true, false], `seed ${seed}: everything ended yet not settled (record ${file})`);
+    assert.deepEqual(engine, { stale: false, unknown: false }, `seed ${seed}: the engine still holds`);
   }
+});
+
+// ---------------------------------------------------------------------------
+// PR #25 re-review round 4 (Codex, HEAD a3b22167).
+
+test("PR #25 re-review round 4 (1): the person's yes looks again first and keeps a group known by its leader alone", async () => {
+  // A valid record naming only a leader (a job between its start and its
+  // first look), read while the process list fails.
+  let listed = false;
+  const lone = runner({ processes: () => { if (!listed) throw new Error("ps failed"); return [...lone.table].map(([pid, entry]) => ({ pid, ...entry })); }, confirmLeftovers: async () => true });
+  lone.table.set(900, { ppid: 1, pgid: 900, started: "t900" });
+  lone.table.set(901, { ppid: 900, pgid: 900, started: "t901" });
+  lone.setRecords([{ leader: 900, leaderStarted: "t900", processes: [] }]);
+  lone.manager.recoverLeftovers();
+  await wait(5);
+  assert.deepEqual(await lone.manager.request({ action: "confirmLeftovers", projectId: "p", chatId: "c1" }), { action: "confirmLeftovers", confirmed: true, unconfirmed: true });
+  assert.equal(lone.syncs.at(-1)!.leftoversSettled, false);
+  assert.deepEqual(lone.running.at(-1), [{ leader: 900, leaderStarted: "t900", processes: [] }], "the leader stays on record");
+  // The list comes back: the group's members are seen alive, still held.
+  listed = true;
+  void lone.manager.engineReady();
+  await wait(5);
+  assert.deepEqual([lone.syncs.at(-1)!.leftoversSettled, lone.syncs.at(-1)!.leftoversSuspected], [false, true]);
+  lone.table.delete(900); lone.table.delete(901);
+  void lone.manager.engineReady();
+  await wait(5);
+  assert.deepEqual([lone.syncs.at(-1)!.leftoversSettled, lone.syncs.at(-1)!.leftoversSuspected], [true, false]);
+  // A record unreadable at first and readable just before the yes: read,
+  // never overwritten with nothing.
+  const late = runner({ confirmLeftovers: async () => true });
+  late.table.set(900, { ppid: 1, pgid: 900, started: "immortal" });
+  late.setRecords(new Error("unreadable"));
+  late.manager.recoverLeftovers();
+  await wait(5);
+  late.setRecords([{ leader: 900, leaderStarted: "immortal", processes: [{ pid: 900, started: "immortal" }] }]);
+  assert.deepEqual(await late.manager.request({ action: "confirmLeftovers", projectId: "p", chatId: "c1" }), { action: "confirmLeftovers", confirmed: true, unconfirmed: true });
+  assert.equal(late.syncs.at(-1)!.leftoversSettled, false);
+  assert.ok(!late.running.some(records => Array.isArray(records) && records.length === 0), "never written empty");
+});
+
+test("PR #25 re-review round 4 (2): with building off, a list that fails for a while raises no suspicion, and the person's way out stays open", async () => {
+  // No record and the process list failing for a while: nothing to look
+  // for, so nothing suspected (the engine never starts holding every task
+  // for it, which nothing could settle afterwards).
+  let fails = 3;
+  const off = runner({ enabled: false, processes: () => { if (fails-- > 0) throw new Error("ps failed"); return []; } });
+  off.setRecords(null);
+  off.manager.recoverLeftovers();
+  await wait(5);
+  assert.deepEqual([off.syncs.at(-1)!.leftoversSettled, off.syncs.at(-1)!.leftoversSuspected], [false, false]);
+  for (let look = 0; look < 3; look++) {
+    void off.manager.engineReady();
+    await wait(5);
+    assert.equal(off.syncs.at(-1)!.leftoversSuspected, false, `look ${look}`);
+  }
+  // The engine blocks for something of its own: building is off, so no page
+  // offers the way out; main asks once in its own box, and the yes settles it.
+  const asked: number[] = [];
+  const blocked = runner({ enabled: false, confirmLeftovers: async () => { asked.push(1); return true; } });
+  blocked.setRecords(null);
+  blocked.setEngineBlocks(true);
+  blocked.manager.recoverLeftovers();
+  await wait(10);
+  assert.equal(asked.length, 1, "asked once");
+  assert.equal(blocked.syncs.at(-1)!.leftoversSettled, true);
+  assert.equal(blocked.manager.engineBlocking, false);
+  void blocked.manager.engineReady();
+  await wait(5);
+  assert.equal(asked.length, 1, "never again this run");
+  // The page's calls work too, and building itself stays refused.
+  assert.deepEqual(await blocked.manager.request({ action: "leftovers", projectId: "p", chatId: "c1" }), { action: "leftovers", unconfirmed: false });
+  await assert.rejects(blocked.ask("start", "c1", { step: "build" }));
+  // No window yet: not asked (and not counted as asked) until one can show it.
+  let window = false;
+  const early: number[] = [];
+  const waiting = runner({ enabled: false, canAsk: () => window, confirmLeftovers: async () => { early.push(1); return true; } });
+  waiting.setRecords(null);
+  waiting.setEngineBlocks(true);
+  waiting.manager.recoverLeftovers();
+  await wait(5);
+  assert.equal(early.length, 0);
+  window = true;
+  void waiting.manager.engineReady();
+  await wait(10);
+  assert.equal(early.length, 1);
 });

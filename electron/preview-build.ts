@@ -126,6 +126,8 @@ export interface PreviewBuildOptionsV1 {
   /** main's own box: the person confirms an earlier build's processes are
    * gone (PR #25 re-review B2); true only for that yes. */
   confirmLeftovers?(): Promise<boolean>;
+  /** A window can show main's box now (unset: always). */
+  canAsk?(): boolean;
   /** main's native box; true only for the person's "예". */
   confirm(consent: PreviewBuildConsentV1): Promise<boolean>;
   /** `node` and the package manager, or null when not found on this computer. */
@@ -202,6 +204,9 @@ const IDLE_VIEW: PreviewBuildJobViewV1 = { step: null, state: "idle", cursor: 0,
 
 /** How soon a release or hold list that did not reach the engine is tried again. */
 const PREVIEW_BUILD_RELEASE_RETRY_MS = 3_000;
+/** A record still worth keeping: processes on it, or a group known by its
+ * leader alone (a job between its start and its first look). */
+const known = (record: PreviewRunningRecordV1): boolean => record.processes.length > 0 || record.leader > 1;
 /** Markers kept in place of an earlier run's processes while they cannot be
  * known: the record could not be read, or the process list could not. */
 const UNREADABLE = "unreadable";
@@ -238,6 +243,8 @@ export class PreviewBuildManagerV1 {
   #recordMissing = false;
   /** The engine still blocks for holds it could not confirm. */
   #engineBlocking = false;
+  /** Building is off and main has asked the person once this run. */
+  #offered = false;
 
   constructor(options: PreviewBuildOptionsV1) {
     this.#options = options;
@@ -275,6 +282,12 @@ export class PreviewBuildManagerV1 {
       .then(result => {
         this.#engineBlocking = result.blocking;
         if (result.blocking) this.#recheckLeftovers();
+        // Building is off here, so no page offers the way out: main asks in
+        // its own box, once a window can show it (PR #25 re-review round 4).
+        if (result.blocking && !this.#options.enabled && !this.#offered && (this.#options.canAsk?.() ?? true)) {
+          this.#offered = true;
+          void this.#confirmLeftovers();
+        }
         const holds = [...this.#unreleased];
         this.#unreleased.clear();
         for (const [hold, chatId] of holds) this.#sendRelease(hold, chatId);
@@ -344,11 +357,14 @@ export class PreviewBuildManagerV1 {
   async #confirmLeftovers(): Promise<{ confirmed: boolean; unconfirmed: boolean }> {
     const asked = this.#options.confirmLeftovers ? await this.#options.confirmLeftovers() : false;
     if (asked) {
+      // Looked at again first (PR #25 re-review round 4): a record that can
+      // be read now is read, so the yes never stands in for what it names.
+      if (this.#unreadable()) this.#recover();
       // What could not be known goes (a record lost or unreadable, a job
-      // caught before its first record); a process still recorded is
-      // looked at again, and one that lives keeps blocking.
+      // caught before its first record); a process or a group (its leader)
+      // still recorded is looked at again, and one that lives keeps blocking.
       this.#orphans = this.#orphans.map(record => ({ ...record, processes: record.processes.filter(entry => entry.started !== UNREADABLE && entry.started !== UNLISTED && entry.started !== "starting") }))
-        .filter(record => record.processes.length);
+        .filter(known);
       this.#recordMissing = false;
       this.#leftoversChecked = true;
       this.#saveRunning();
@@ -389,13 +405,13 @@ export class PreviewBuildManagerV1 {
     // Processes already known from an earlier look are never forgotten by
     // looking again (PR #25 re-review B2): a record damaged or gone since
     // proves nothing about them.
-    const known = this.#orphans.map(record => ({ ...record, processes: record.processes.filter(entry => entry.started !== UNREADABLE && entry.started !== UNLISTED) }))
-      .filter(record => record.processes.length);
+    const earlier = this.#orphans.map(record => ({ ...record, processes: record.processes.filter(entry => entry.started !== UNREADABLE && entry.started !== UNLISTED) }))
+      .filter(known);
     try { records = this.#options.loadRunning(); } catch {
       // A record that cannot be read may name processes still alive: no
       // build starts until it can be (re-review B3); it is read again on
       // each recheck (PR #25 re-review B2).
-      this.#orphans = [...known, { leader: 0, processes: [{ pid: 0, started: UNREADABLE }] }];
+      this.#orphans = [...earlier, { leader: 0, processes: [{ pid: 0, started: UNREADABLE }] }];
       this.#options.log("preview build record unreadable");
       return 0;
     }
@@ -403,8 +419,17 @@ export class PreviewBuildManagerV1 {
     if (records === null) this.#recordMissing = true;
     // What was known and the record no longer names comes along (once).
     const named = new Set((records ?? []).flatMap(record => record.processes.map(entry => `${entry.pid}:${entry.started}`)));
-    records = [...(records ?? []), ...known.map(record => ({ ...record, processes: record.processes.filter(entry => !named.has(`${entry.pid}:${entry.started}`)) }))
-      .filter(record => record.processes.length)];
+    const leaders = new Set((records ?? []).map(record => record.leader));
+    records = [...(records ?? []), ...earlier.map(record => ({ ...record, processes: record.processes.filter(entry => !named.has(`${entry.pid}:${entry.started}`)) }))
+      .filter(record => record.processes.length || (record.leader > 1 && !leaders.has(record.leader)))];
+    // Nothing to look for: the process list proves nothing either way, and
+    // its failure is no sign of a build (PR #25 re-review round 4: no
+    // suspicion without anything recorded).
+    if (!records.length) {
+      this.#orphans = [];
+      try { this.#options.saveRunning([]); } catch { /* best effort */ }
+      return 0;
+    }
     let table: PreviewProcessV1[];
     try { table = this.#options.processes(); } catch {
       // The process list could not be read: nothing is proven gone, and the
@@ -455,15 +480,26 @@ export class PreviewBuildManagerV1 {
     if (this.#unreadable()) this.#recover();
     if (!this.#orphans.length) return false;
     if (this.#unreadable() || this.#orphans.some(record => record.processes.some(entry => entry.started === "starting"))) return true;
-    this.#orphans = this.#orphans.map(record => ({ ...record, processes: record.processes.filter(entry => this.#options.isAlive(entry.pid, entry.started)) }))
-      .filter(record => record.processes.length);
+    // A group is proven ended only from the process list (its members may
+    // not be on record, or only its leader is): no list, nothing proven.
+    let table: PreviewProcessV1[];
+    try { table = this.#options.processes(); } catch { return true; }
+    this.#orphans = this.#orphans.map(record => {
+      const all = new Map(record.processes.map(entry => [entry.pid, entry.started]));
+      for (const member of this.#groupMembers(table, record.leader, record.leaderStarted ?? null)) all.set(member.pid, member.started);
+      return { ...record, processes: [...all].filter(([pid, started]) => this.#options.isAlive(pid, started)).map(([pid, started]) => ({ pid, started })) };
+    }).filter(record => record.processes.length);
     this.#saveRunning();
     return this.#orphans.length > 0;
   }
 
   async request(request: PreviewBuildIpcRequestV1): Promise<PreviewBuildIpcResultV1> {
-    if (!this.#options.enabled) throw new Error("preview build is not enabled");
     if (this.#quitting) throw new Error("preview build is closed while the app quits");
+    // An earlier run's leftovers can block the engine whether or not this
+    // app builds (PR #25 re-review round 4): the person's way out stays open.
+    if (request.action === "leftovers") return { action: "leftovers", unconfirmed: this.#engineBlocking };
+    if (request.action === "confirmLeftovers") return { action: "confirmLeftovers", ...(await this.#confirmLeftovers()) };
+    if (!this.#options.enabled) throw new Error("preview build is not enabled");
     const key = `${request.projectId}\u0000${request.chatId}`;
     switch (request.action) {
       case "plan": return { action: "plan", plan: await this.#planView(request.projectId, request.chatId), job: this.#view(key, Number.MAX_SAFE_INTEGER) };
@@ -476,8 +512,6 @@ export class PreviewBuildManagerV1 {
         return { action: "cancel", job: this.#view(key, Number.MAX_SAFE_INTEGER) };
       }
       case "start": return this.#start(key, request.projectId, request.chatId, request.step);
-      case "leftovers": return { action: "leftovers", unconfirmed: this.#engineBlocking };
-      case "confirmLeftovers": return { action: "confirmLeftovers", ...(await this.#confirmLeftovers()) };
     }
   }
 

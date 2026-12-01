@@ -267,6 +267,11 @@ impl Sidecar {
         if !valid(&holds) || !valid(&pending) {
             return Err(project::ProjectFailure::manifest("build hold list is invalid"));
         }
+        // A suspicion holds at once, written or not (PR #25 re-review round
+        // 4): protecting never waits for the record; letting go does (I1).
+        if leftovers_suspected && !leftovers_settled {
+            self.preview_build_holds.unknown = true;
+        }
         let mut mine = holds;
         for (hold, chat) in pending {
             if self.preview_build_holds.mine.get(&hold) == Some(&chat) { mine.insert(hold, chat); }

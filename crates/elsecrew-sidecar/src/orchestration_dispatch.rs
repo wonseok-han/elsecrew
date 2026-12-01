@@ -2881,6 +2881,29 @@ mod tests {
         assert!(sidecar.deletion_idle());
     }
 
+    /// PR #25 re-review round 4 (3): a first suspicion that cannot be
+    /// written still holds every task at once (main sends the list again);
+    /// a settled list that cannot be written lets nothing go.
+    #[test]
+    fn a_suspicion_holds_in_memory_even_when_it_cannot_be_written() {
+        let (root, mut sidecar, _) = service();
+        let (chat_a, _) = another_task(&mut sidecar, &root.path().join("source"), "unw_a");
+        let id = chat_a["chatId"].as_str().unwrap().to_owned();
+        let leftovers = |sidecar: &mut Sidecar, request: &str, settled: bool, suspected: bool| ask(sidecar, request, "preview.buildHolds",
+            json!({"holds": [], "pending": [], "leftoversSettled": settled, "leftoversSuspected": suspected}));
+        sidecar.build_hold_file.fail_writes.set(true);
+        let failed = leftovers(&mut sidecar, "req_unw_suspect", false, true);
+        assert!(!failed.ok, "{failed:?}");
+        assert!(sidecar.preview_build_blocks(&id), "held although unwritten");
+        assert!(!sidecar.deletion_idle());
+        let settled = leftovers(&mut sidecar, "req_unw_settle", true, false);
+        assert!(!settled.ok, "{settled:?}");
+        assert!(sidecar.preview_build_blocks(&id), "an unwritten settle lets nothing go");
+        sidecar.build_hold_file.fail_writes.set(false);
+        assert_eq!(leftovers(&mut sidecar, "req_unw_settle_again", true, false).result.unwrap()["blocking"], false);
+        assert!(!sidecar.preview_build_blocks(&id));
+    }
+
     fn ask_catalog_raw(sidecar: &mut Sidecar, id: &str, params: Value) -> ResponseV1 {
         ask(sidecar, id, "project.catalog", params)
     }
