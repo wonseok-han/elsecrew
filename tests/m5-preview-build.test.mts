@@ -1243,7 +1243,10 @@ test("PR #25 re-review B2 (property): main never settles, and the engine never l
     // Each kind of record in turn: as written, gone, each kind of damage.
     // A job caught between its start and its first look: its leader alone.
     const leaderOnly = JSON.stringify([{ leader: 900, leaderStarted: started[0], processes: [] }]);
-    const kinds = [JSON.stringify(earlier(started)), leaderOnly, null, ...DAMAGED];
+    // Its leader alone and no start time (its first look failed; PR #25
+    // re-review round 5).
+    const leaderNoStart = JSON.stringify([{ leader: 900, processes: [] }]);
+    const kinds = [JSON.stringify(earlier(started)), leaderOnly, leaderNoStart, null, ...DAMAGED];
     let file: string | null = kinds[seed % kinds.length]!;
     let lastValid = JSON.stringify(earlier(started));
     let listFails = roll(3) === 0, probeFails = false, yes = false;
@@ -1400,4 +1403,39 @@ test("PR #25 re-review round 4 (2): with building off, a list that fails for a w
   void waiting.manager.engineReady();
   await wait(10);
   assert.equal(early.length, 1);
+});
+
+test("PR #25 re-review round 5: a leader on record with no start time whose number or group is listed stays protected", async () => {
+  // Build A's first look failed, so the record names its leader alone and no
+  // start time; the app restarts while A still runs.
+  for (const [label, table] of [
+    ["the leader", [[900, { ppid: 1, pgid: 900, started: "t900" }]]],
+    ["a member of its group", [[901, { ppid: 1, pgid: 900, started: "t901" }]]],
+  ] as const) {
+    const r = runner({ confirmLeftovers: async () => true });
+    for (const [pid, entry] of table) r.table.set(pid, { ...entry });
+    r.setRecords([{ leader: 900, processes: [] }]);
+    r.manager.recoverLeftovers();
+    await wait(5);
+    assert.deepEqual([r.syncs.at(-1)!.leftoversSettled, r.syncs.at(-1)!.leftoversSuspected], [false, true], label);
+    assert.deepEqual(r.killed, [], `${label}: never signalled, whose it is is unknown`);
+    assert.equal((await r.ask("start", "c1", { step: "build" })).outcome, "leftovers", label);
+    // Looked at again, and after the person's yes: still protected.
+    void r.manager.engineReady();
+    await wait(5);
+    assert.equal(r.syncs.at(-1)!.leftoversSettled, false, label);
+    await r.manager.request({ action: "confirmLeftovers", projectId: "p", chatId: "c1" });
+    assert.equal(r.syncs.at(-1)!.leftoversSettled, false, `${label}: the yes does not hide it`);
+    // Gone from the list: settled.
+    r.table.clear();
+    void r.manager.engineReady();
+    await wait(5);
+    assert.deepEqual([r.syncs.at(-1)!.leftoversSettled, r.syncs.at(-1)!.leftoversSuspected], [true, false], label);
+  }
+  // Nothing of that number listed: gone at once.
+  const gone = runner();
+  gone.setRecords([{ leader: 900, processes: [] }]);
+  gone.manager.recoverLeftovers();
+  await wait(5);
+  assert.equal(gone.syncs.at(-1)!.leftoversSettled, true);
 });

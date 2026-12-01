@@ -445,7 +445,9 @@ export class PreviewBuildManagerV1 {
       // ended in between): which processes it had is unknown.
       if (record.processes.some(entry => entry.started === "starting")) { survivors.push(record); continue; }
       // The group too: members created after the last look have its number.
-      const members = this.#groupMembers(table, record.leader, record.leaderStarted ?? null);
+      // Not when whose the group is cannot be told (no start time on record):
+      // nothing of it is signalled (PR #25 re-review round 5).
+      const members = this.#unidentified(table, record) ? [] : this.#groupMembers(table, record.leader, record.leaderStarted ?? null);
       const all = new Map(record.processes.map(entry => [entry.pid, entry.started]));
       for (const member of members) all.set(member.pid, member.started);
       const left: { pid: number; started: string }[] = [];
@@ -454,7 +456,10 @@ export class PreviewBuildManagerV1 {
         try { this.#options.killProcess(pid, started, "SIGKILL"); } catch { /* checked below */ }
         if (this.#options.isAlive(pid, started)) left.push({ pid, started }); else ended++;
       }
-      if (left.length) survivors.push({ leader: record.leader, ...(record.leaderStarted ? { leaderStarted: record.leaderStarted } : {}), processes: left });
+      // A leader with no start time on record whose number (or group) is in
+      // the list now: whose it is cannot be told, so it stays (PR #25
+      // re-review round 5), never ended and never taken as gone.
+      if (left.length || this.#unidentified(table, record)) survivors.push({ leader: record.leader, ...(record.leaderStarted ? { leaderStarted: record.leaderStarted } : {}), processes: left });
     }
     this.#orphans = survivors;
     // What could not be ended stays on record (re-review B3).
@@ -462,6 +467,14 @@ export class PreviewBuildManagerV1 {
     if (ended) this.#options.log(`preview build leftovers ended: ${ended}`);
     if (survivors.length) this.#options.log(`preview build leftovers remain: ${survivors.reduce((sum, record) => sum + record.processes.length, 0)}`);
     return ended;
+  }
+
+  /** A record's leader has no start time (its first look failed) and that
+   * number, or a group of it, is in the list: it may be the job's or a
+   * reused number, and nothing tells which (PR #25 re-review round 5). */
+  #unidentified(all: PreviewProcessV1[], record: PreviewRunningRecordV1): boolean {
+    return record.leaderStarted === undefined && Number.isSafeInteger(record.leader) && record.leader > 1
+      && all.some(entry => entry.pid === record.leader || entry.pgid === record.leader);
   }
 
   /** Processes in group `leader` that are this job's (re-review B3): when
@@ -488,7 +501,7 @@ export class PreviewBuildManagerV1 {
       const all = new Map(record.processes.map(entry => [entry.pid, entry.started]));
       for (const member of this.#groupMembers(table, record.leader, record.leaderStarted ?? null)) all.set(member.pid, member.started);
       return { ...record, processes: [...all].filter(([pid, started]) => this.#options.isAlive(pid, started)).map(([pid, started]) => ({ pid, started })) };
-    }).filter(record => record.processes.length);
+    }).filter(record => record.processes.length || this.#unidentified(table, record));
     this.#saveRunning();
     return this.#orphans.length > 0;
   }
