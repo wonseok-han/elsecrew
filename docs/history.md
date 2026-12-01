@@ -10,6 +10,7 @@
 - **이번에 찾은 결함**: 기록을 읽지 못했을 때 `recoverLeftovers`가 엔진에 알리지 않고 돌아가, main이 차단 상태·10초 재확인·화면 안내를 놓쳤다. 항상 알리게 고쳤다(시험이 찾음).
 - **속성 시험으로 증명**: sidecar `build_holds_converge_whatever_order_reserves_refusals_releases_syncs_and_restarts_come`(6 시드×28걸음), Node `PR #25 re-review B1 (property): …`(실제 `PreviewBuildManagerV1` + 순서대로 처리·답을 시험이 풀어 주는·멈추면 일부 처리 후 답 유실인 엔진 모형, 20 시드×60걸음). 불변식은 매 걸음 ① 실행 중 빌드의 작업은 보류됨 ② 엔진 보류 ⊆ main이 아는 보류(보유·대기·해제 중), 끝에 ③ 조용해지면 엔진 보류 = 실행 중 빌드, 다 끝나면 비어 있음. **돌연변이 확인**: 엔진이 `pending`을 무조건 만들게 바꾸면 Rust가 시드 1·2걸음에서, main이 대기 예약을 `holds`로 보내게(옛 방식) 바꾸면 Node가 시드 3·40걸음에서 실패했다. 처음 두 속성 시험은 마지막 동기화가 유령을 지워 놓쳤고, ②를 매 걸음 넣어 잡게 했다. 결정적 시험 `a list sent while a reserve awaits its answer never makes the hold the engine refused`, B2 Node 3건, `a_task_a_build_holds_cannot_be_deleted_and_no_files_go_meanwhile`.
 - **검증**: `pnpm build`, `npm test` 1055/1055, `cargo test --workspace` core 272·protocol 75·sidecar 991·통합 16 실패 0(sidecar 937초), `m5:check:history` missing 0, `git diff --check`.
+- **CI**(0722f2d7): macOS·Windows·website·GitGuardian, sidecar 4묶음(chat·rest·storage-a·storage-b) 모두 통과, PR #25 CLEAN·MERGEABLE.
 - **남은 한계**: `ps` 자체가 계속 실패하는 컴퓨터에서는 기록된 프로세스를 끝내 확인하지 못해 사람의 확인으로도 풀리지 않는다(드묾, 추정). 1초 안에 생겼다 그룹을 떠난 자손을 못 찾는 기존 한계는 그대로.
 - **다음 할 일**: PR #25 CI 통과 확인 뒤 Codex 재확인·머지 판단. 머지 뒤 후속(원장 쓰기 증분화, Codex `failed at initialize` 원인)은 따로.
 
