@@ -13,6 +13,7 @@ Codex 3차 확인(HEAD fcb5d7e1): B1 해소·두 속성 시험 유효, B2의 기
 - **시험**: Node `PR #25 re-review B2 (1)~(4)`, `B2 (property)`(60 시드×40걸음: 기록 종류 9가지를 시드마다 차례로, 손상·삭제·복구, `ps` 목록·개별 조회 실패 토글, 프로세스 종료, 사람의 예/아니오, 빌드 시작. 매 동기화: 살아 있는 이전 빌드가 있으면 settled 금지(사람이 아무것도 못 본 채 '예'한 경우 제외), main이 읽어 안 빌드가 살아 있으면 suspected이고 엔진 모형이 막음). Rust `a_suspected_earlier_build_holds_every_task_until_main_settles_it`, 속성 시험에 settled/suspected/둘 다 아님 무작위 동기화와 "의심 중 모든 작업 막힘" 불변식.
 - **돌연변이 확인**: main 다섯 가지(ps 실패 시 PID 버림·판정 순서·비목록을 빈 기록으로·옛 호스트처럼 구조 오류를 빈 기록으로·의심 신호 없음·알던 PID 잊음)와 엔진(의심 무시) 하나를 각각 되돌리면 해당 회귀 시험과 속성 시험이 실패한다. 처음 B2 속성 시험은 난수 상관으로 `{}` 기록을 한 번도 고르지 않아 '비목록=빈 기록'을 놓쳤고, 시드마다 기록 종류를 차례로 돌리게 고쳐 잡았다.
 - **검증**: `pnpm build`, `npm test` 1060/1060, `cargo test --workspace` core 272·protocol 75·sidecar 992·통합 16 실패 0, `git diff --check`, `m5:check:history`.
+- **CI 1차**(714d0659): Windows에서 새 시험 `B2 (3)`이 폴더를 `/bin/mkdir`로 만들어 실패(시험 코드 결함, 제품 아님) → `mkdirSync`로 고침.
 - **다음 할 일**: Codex 재확인((4) 해석 포함), 머지 판단.
 
 ### 2026-12-01 · by Claude Opus 5.5 (claude-opus-5-5) — PR #25 재검토(유령 예약·기록 누락 시 보호 해제) 반영 (`orca/ade-stab-a-engine`)

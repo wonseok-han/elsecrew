@@ -469,7 +469,7 @@ test("the tab's build bar and its words", () => {
 // ---------------------------------------------------------------------------
 // PR #22 review B4: secrets spread over lines, through a real process.
 
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync, existsSync, rmSync, realpathSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, existsSync, rmSync, realpathSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import { spawn as realSpawn, spawnSync } from "node:child_process";
@@ -1201,10 +1201,7 @@ test("PR #25 re-review B2 (3): a record of the wrong shape is unreadable, never 
     const syncs: { leftoversSettled: boolean; leftoversSuspected: boolean }[] = [];
     const sidecar = { previewBuildHolds: async (input: { leftoversSettled: boolean; leftoversSuspected: boolean }) => { syncs.push(input); return { held: 0, blocking: true }; } } as never;
     for (const damaged of ['{"records":[]}', '[{"leader":900}]']) {
-      rmSync(join(data, "preview-builds"), { recursive: true, force: true });
-      writeFileSync(join(data, "x"), "");
-      const dir = join(data, "preview-builds");
-      spawnSync("/bin/mkdir", ["-p", dir]);
+      mkdirSync(join(data, "preview-builds"), { recursive: true });
       writeFileSync(file, damaged);
       const manager = createPreviewBuildManager({ enabled: true, sidecar: () => sidecar, ask: async () => 0, korean: () => true, dataDirectory: () => data, hiddenFolders: () => [], log: () => undefined });
       manager.recoverLeftovers();
