@@ -194,33 +194,44 @@ pub fn replay_ledger_v1(
         }
 
         let aggregate_key = format!("{}:{}", event.aggregate_type, event.aggregate_id);
-        let expected = aggregate_sequences
-            .get(&aggregate_key)
-            .copied()
-            .unwrap_or(0)
-            + 1;
-        if event.aggregate_sequence != expected {
-            return Err(StorageContractError::new(format!(
-                "{aggregate_key} expected aggregate_sequence {expected}"
-            )));
-        }
+        let previous = aggregate_sequences.get(&aggregate_key).copied().unwrap_or(0);
+        let record = ledger_record_after_v1(previous, event)?;
         aggregate_sequences.insert(aggregate_key, event.aggregate_sequence);
-
-        let mut payload = parse_canonical_object(&event.canonical_json_payload)?;
-        let id_field = aggregate_id_field(&event.aggregate_type)?;
-        if payload.get(id_field).and_then(Value::as_str) != Some(event.aggregate_id.as_str()) {
-            return Err(StorageContractError::new(format!(
-                "{id_field} must match aggregate_id"
-            )));
-        }
-        payload.insert(
-            "last_event_sequence".to_string(),
-            Value::from(event.aggregate_sequence),
-        );
         projection_table_mut(&mut projection, &event.aggregate_type)?
-            .insert(event.aggregate_id.clone(), payload);
+            .insert(event.aggregate_id.clone(), record);
     }
     Ok(projection)
+}
+
+/// One step of `replay_ledger_v1`: the record `event` makes of its aggregate
+/// when the aggregate's last sequence so far is `previous` (0: no event yet).
+/// The replay folds exactly this over the ledger, after its operation and
+/// event ID checks; an append that already knows `previous` (the storage
+/// writer, which looks the aggregate up instead of replaying everything) gets
+/// the same record and the same errors from it.
+pub fn ledger_record_after_v1(
+    previous: u64,
+    event: &LedgerEventV1,
+) -> Result<Map<String, Value>, StorageContractError> {
+    let expected = previous + 1;
+    if event.aggregate_sequence != expected {
+        return Err(StorageContractError::new(format!(
+            "{}:{} expected aggregate_sequence {expected}",
+            event.aggregate_type, event.aggregate_id
+        )));
+    }
+    let mut payload = parse_canonical_object(&event.canonical_json_payload)?;
+    let id_field = aggregate_id_field(&event.aggregate_type)?;
+    if payload.get(id_field).and_then(Value::as_str) != Some(event.aggregate_id.as_str()) {
+        return Err(StorageContractError::new(format!(
+            "{id_field} must match aggregate_id"
+        )));
+    }
+    payload.insert(
+        "last_event_sequence".to_string(),
+        Value::from(event.aggregate_sequence),
+    );
+    Ok(payload)
 }
 
 pub fn recover_unclean_shutdown_v1(

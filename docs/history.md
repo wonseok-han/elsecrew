@@ -2,6 +2,86 @@
 
 최신 macOS visible combined 측정(2026-11-10, HEAD1ebf8383)은 유휴441.58MiB만400MiB 기준을 초과했다. 최대746.36MiB·잔류증분33.34MiB·입력29.7ms·main/renderer long-task35.653/55ms는 이번 단회에서 기준 이내다. 진단 FAIL이며 전체G6/10회 반복 통과는 아니다. 시험 앱/임시 프로젝트는 정리했다. 유휴 예산은 사용자 승인으로512MiB로 변경했으며 과거 FAIL은 보존한다. Windows 후보076e23a0 추가CI 승인·실제 재검증 및 최종 통합·출시 검증이 남는다.
 
+### 2026-12-01 · by Claude Opus 5.5 (claude-opus-5-5) — PR #28 Codex 4차 확인(시드 계획 파일 링크) 반영: 파일·폴더 생성 지점 전수 정리 (`orca/ade-read-latency-ledger`)
+4차 확인 `/private/tmp/elsecrew-pr28-r4.6bBlrT/REVIEW-pr28-r4.md`(대상 2e43af61). 측정 도구의 새 설계는 통과. 남은 차단: Rust 시드가 끝에 `seed.json`을 `std::fs::write`로 열어 생성 중 놓인 링크를 따라 외부 파일을 덮어썼다. 지시대로 두 파일의 생성·쓰기 지점을 모두 나열해 고쳤다(git 자식 프로세스 제외).
+
+| 파일 · 지점 | 이전 | 이후 |
+| --- | --- | --- |
+| `read_latency_seed.rs` `git_repository_from` 프로젝트 폴더 | `create_dir_all` | `create_new_dir`(= `create_dir`, 부모 필요, 있으면 실패) |
+| 〃 `README.md` | `std::fs::write` | `write_new`(`OpenOptions` `create_new` + `O_NOFOLLOW`, 있으면·링크면 실패) |
+| 〃 시드 루트 | 없으면 `create_dir` | 없으면 `create_new_dir`, 있으면 링크 아닌 실제 폴더·빈 폴더만(측정에서는 Node가 방금 만든 폴더) |
+| 〃 `engine/` | `create_dir_all` | `create_new_dir` |
+| 〃 `workspaces/` | `create_dir_all` | `create_new_dir` |
+| 〃 `bench-projects/` | 라운드 폴더의 `create_dir_all`이 암묵적으로 만듦 | `create_new_dir`로 한 번 명시 |
+| 〃 `seed.json` (지적 지점) | `std::fs::write` | `write_new` |
+| 〃 시험 `other/`·`keep.txt`(임시 폴더) | `create_dir`·`std::fs::write` | `create_new_dir`·`write_new` |
+| 〃 새 시험의 `outside.json`·`plain.json` | — | 시험이 일부러 미리 둔 파일이라 `std::fs::write` 그대로(임시 폴더) |
+| `m5-read-latency-bench.mjs` `writeNew`(표식·결과·타이밍) | `O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW` | 그대로 |
+| 〃 `createSeedFolder` | `mkdirSync`(recursive 없음) | 그대로 |
+| 〃 `inWorkFolder` | `mkdtempSync`로 새 폴더, 끝에 그 폴더만 `rmSync` | 그대로 |
+| 〃 `measure` `home/` | `mkdirSync`(recursive 없음) | 그대로 |
+| 〃 복사·이름 바꾸기 | 없음(3차에서 제거) | 없음 |
+
+- **범위 밖(그대로)**: 시드 안에 제품 코드가 만드는 것(SQLite DB·앱 설정 파일·`ProjectManager`의 작업 공간과 git worktree·`pad_ledger_for_test`의 DB 쓰기), 엔진이 작업 폴더 안 타이밍 기록을 여는 것(`latency_log`, 제품), git 자식 프로세스. 모두 이 실행이 방금 만든 폴더(mkdtemp 아래 0700 또는 새로 만든 시드 폴더) 안이다.
+- **시험**: `read_latency_seed::the_seed_never_writes_through_a_link_or_into_an_existing_folder`: `seed.json` 자리에 외부 파일을 가리키는 링크(살아 있는·끊긴)를 두면 `AlreadyExists`로 실패하고 외부 파일 불변, 기존 파일을 자르지 않음, 이미 있는 프로젝트 폴더나 그 링크는 쓰기 전에 거절. `write_new`를 예전 `std::fs::write`로 되돌리면 이 시험이 실패함을 확인했다(복구함). 기존 Git 격리 시험 통과.
+- **끝까지 실행**: 작은 설정(이벤트 900, 2라운드)으로 시드 생성(새 `bench-projects/round-0·1` 포함) → 측정 → 작업 폴더 0개 남음, 시작 8개 수락, 표본 부족 `INCOMPLETE`(예상).
+
+### 2026-12-01 · by Claude Opus 5.5 (claude-opus-5-5) — PR #28 Codex 3차 확인(경쟁 조건 2) 반영: 측정 도구 폴더 설계 교체 (`orca/ade-read-latency-ledger`)
+3차 확인 `/private/tmp/elsecrew-pr28-r3.EIgKhn/REVIEW-pr28-r3.md`(대상 3bdb1fd9). 링크 세 경우는 해소됐고, 다른 프로세스가 경로를 바꾸는 경쟁 둘이 남았다: 복사 중 대상 바꿔치기 → 소유 확인 없이 재귀 삭제, 준비와 완료 사이에 심은 표식 링크 → 일반 쓰기로 외부 파일 덮어쓰기. 조정자 지시대로 검사를 더 쌓지 않고 설계를 바꿨다. 현행 설명은 architecture "엔진 루프와 실행 시작"의 합성 측정.
+
+- **새 설계**(`scripts/m5-read-latency-bench.mjs`): 측정은 받은 경로를 지우거나 덮어쓰지 않는다. 실행마다 `fs.mkdtempSync` 작업 폴더를 만들고 그 안에 시드를 **새로 생성**해 쓰며, 끝나면 그 폴더만 지운다(`inWorkFolder`). 시드 폴더는 없는 경로에만 `mkdirSync`(recursive 없이, `createSeedFolder`), 표식·결과·타이밍 파일은 O_CREAT|O_EXCL|O_NOFOLLOW(`writeNew`)로 만든다. `--out`이나 그 타이밍 파일이 이미 있으면 시작 전에 거절한다(`resultFiles`). `restoreSeed`·`readPristine`·`.pristine`·표식 소유 확인·형제 임시 폴더 교체·`--seed` 옵션은 모두 지웠다.
+  - **지시와 다른 점**: 지시는 "시드를 mkdtemp 폴더에 복사해 쓰기"였지만, 시드 원장과 git 작업 공간이 프로젝트·작업 폴더의 **절대 경로**를 담아 다른 곳에 복사하면 엔진이 원래(사용자) 경로의 폴더를 쓰게 된다. 예전 설계가 같은 경로로 되살리던 이유다. 그래서 실행마다 mkdtemp 안에서 시드를 생성한다(약 70초 추가). 같은 크기 설정의 시드는 개수·페이로드 크기가 같고 ID만 다르다. `--make-seed <새 폴더>`는 들여다볼 시드를 만들 뿐 측정에 쓰이지 않는다.
+  - Rust 시드는 폴더가 없을 때만 부모 없이 하나 만든다(`create_dir`). 측정에서는 Node가 먼저 만든다.
+- **시험**(`tests/m5-read-latency-bench.test.mts`, 8/8, Windows는 파일 링크 시험·`/tmp` 시험 건너뜀): (1) 실행 중 사용자 폴더를 옮기고 다른 폴더를 같은 이름으로 두어도 둘 다 남고 작업 폴더만 사라짐, (2) 시드 폴더를 만든 뒤 표식 자리에 외부 파일을 가리키는 링크(살아 있는·끊긴)를 심으면 표식 쓰기가 `EEXIST`로 실패하고 외부 파일은 그대로, 기존·빈·링크 폴더와 없는 부모는 시드 폴더로 거절, 기존 결과·타이밍 파일은 거절·보존, 실패한 실행도 작업 폴더만 지움, `/tmp` 정규화, 그리고 기존 `GIT_*` 필터·판정 시험. (2)는 수정 전 스크립트로 직접 돌려 외부 파일이 표식 JSON으로 덮어써지는 것을, 새 코드는 `EEXIST`로 거절하는 것을 확인했다. (1)의 경로(복원·교체)는 코드에서 없어졌다.
+- **끝까지 실행**: 작은 설정(이벤트 900, 1라운드)으로 시드 생성 → 측정 → 결과·타이밍 파일 생성 → 작업 폴더 0개 남음, 시작 4개 수락, 표본 부족으로 `INCOMPLETE`·종료 1(예상대로). 같은 `--out`으로 다시 실행하면 시작 전에 거절.
+
+### 2026-12-01 · by Claude Opus 5.5 (claude-opus-5-5) — PR #28 Codex 재검토(차단 1: 링크를 통한 삭제) 반영 (`orca/ade-read-latency-ledger`)
+재검토 `/private/tmp/elsecrew-pr28-rereview.EQOY0L/REVIEW-pr28-r2.md`(대상 913b4c28). Git 격리·I2·I3·경미는 해소, 영수증 전 재시도 거절은 base 동작으로 확인됐다. 남은 차단은 측정 도구가 링크를 따라가는 것이었다.
+
+- **원인**: 표식 확인이 폴더·표식 파일의 심볼릭 링크를 따라갔고, 복원은 원본이 별개의 실제 폴더인지 보지 않고 복사 전에 대상을 지웠다. 재현 셋: `.pristine`이 원본을 가리키는 링크면 원본 삭제 후 복사 ENOENT, 대상 안 표식이 다른 폴더 표식을 가리키는 링크면 표식을 만들지 않은 폴더의 `keep.txt` 삭제, `--make-seed`에 링크 경로를 주면 백업 대신 링크 복제.
+- **수정**(`scripts/m5-read-latency-bench.mjs`): 대상·원본·표식이 `lstat`로 링크면 거절(`refuseLink`, 표식은 실제 폴더 안의 실제 파일만 읽음). 대상과 원본의 실제 경로가 같거나 서로를 품으면 거절. 교체는 형제 임시 폴더로 복사가 끝난 뒤 기존 대상 삭제 → `rename`.
+- **시험**: `tests/m5-read-latency-bench.test.mts`에 재현 셋을 그대로 고정(`re-review 1~3`). 수정 전 스크립트로 돌리면 셋 모두 실패, 수정 후 9/9 통과. 표식 파일 링크 시험은 Windows에서 건너뛴다(파일 링크 권한). 복사 실패 시험은 넣지 못했다: `fs.cpSync`는 권한 오류에서 예외 대신 프로세스를 끝낸다(`libc++abi … filesystem_error`). 그때도 대상은 아직 지우기 전이라 남고, 남는 것은 임시 폴더뿐이다.
+
+### 2026-12-01 · by Claude Opus 5.5 (claude-opus-5-5) — PR #28 Codex 검토(차단 2·중요 2·경미 1) 반영 (`orca/ade-read-latency-ledger`)
+검토 `/Users/wonseok-han/orca/workspaces/elsecrew/REVIEW-pr28.md`(대상 c20eb3f4). 제품 원장 경로에는 차단이 없었고, 차단 둘은 측정 도구에 있었다. 현행 설명은 architecture "엔진 루프와 실행 시작"의 합성 측정과 §2 "원장 쓰기 증분화".
+
+- **B1 시드 소유 확인 전 삭제**: `--seed`가 형제 `.pristine`만 있으면 대상을 지우고 그 뒤에 `seed.json`을 읽었고, `--make-seed`는 기존 `.pristine`을 지웠다. 이제 `--make-seed`는 비었거나 없는 폴더만 받고 기존 `.pristine`은 거절하며, 둘에 표식 파일(`.elsecrew-read-latency-seed`: 도구 이름·정규 경로)을 남긴다. 측정은 표식 있는 원본과 `seed.json`(schema·라운드·작업 수)을 먼저 확인하고, 대상은 같은 표식이 있을 때만 지운다. 시험 `tests/m5-read-latency-bench.test.mts` 3건, 검토의 재현(`data/keep.txt` + 다른 `data.pristine`)을 CLI로 다시 돌려 거절·보존 확인.
+- **B2 상속된 `GIT_DIR`**: 시드의 git 명령이 호출 셸의 `GIT_DIR` 등으로 다른 저장소를 바꿀 수 있었다. Node는 cargo에 `GIT_*`를 빼고 넘기고, Rust 시드의 git은 `env_clear` 뒤 `GIT_*` 아닌 변수만 다시 넣으며 `rev-parse --absolute-git-dir`가 그 폴더 자신의 `.git`인지 확인한다(`seed_git`). 시험 `read_latency_seed::the_seed_repository_ignores_git_variables_pointing_elsewhere`(다른 저장소를 가리키는 `GIT_DIR`·`GIT_WORK_TREE`·`GIT_INDEX_FILE`·`GIT_COMMON_DIR`: 그 저장소 HEAD·인덱스 불변, 시드 저장소에 커밋), Node 환경 필터 시험. `GIT_DIR=/nonexistent/.git`를 둔 셸에서 작은 시드 생성 성공. 제품 git은 원래 `env_clear()`라 해당 없음.
+- **I3 압축 경계·재시도 고정**: 고정 시험 `compaction_boundaries_and_retries_behave_alike_with_and_without_lookups`(V10·V13, 증분과 옛 전체 재생의 결과·projection 동일 단언). 이벤트 1,012개 → 압축(첫 이벤트 삭제 확인) → 그 이벤트 같은 재시도 `DuplicateNoOp`, 다른 내용 `Conflict` → 삽입 뒤 실패 주입(아무것도 안 남음) → 같은 이벤트 재시도 `Committed` → 1,017개 더 → 두 번째 압축(더 뒤 경계 확인) → 조건 붙은 upsert `Committed`(순번 2,031) → 낡은·건너뛴 순번 거절 → `verify_projection_replay`·재열기. 연산 조회 생략 돌연변이를 넣으면 이 시험이 실패한다(복구함).
+  - **함께 찾은 원래 동작(변경 아님)**: 압축된 원장에서 방금 커밋한 살아 있는 이벤트를 정비(영수증)가 오기 전에 같은 내용으로 다시 보내면 `DuplicateNoOp`가 아니라 `storageSchemaMismatch`로 거절된다(쓰기 없음). 옛 전체 재생도 같다. 정비 뒤에는 `DuplicateNoOp`. 응답을 잃은 쓰기를 곧바로 다시 보내는 제품 경로가 압축된 DB에서 이 오류를 볼 수 있는지는 확인하지 않았다(후속 확인 후보).
+- **I2 시작 실패를 성공으로 종료**: `judgeReport`가 라운드 수, 시작 수락 수(라운드×4), 따뜻한 실행 유지, 조건·읽기별 표본 5개 이상, 읽기 실패 0을 본다. 하나라도 어긋나면 `INCOMPLETE`·종료 코드 1, 이유는 `report.problems`. Node 시험 1건, 1라운드 실측(시작 4개 모두 수락, 시작 중 표본 0)이 `INCOMPLETE`·종료 1로 끝남을 확인.
+- **경미 `/tmp` 경로**: Node(`canonicalTarget`, 부모 realpath)와 Rust 시드(`canonicalize`) 양쪽에서 정규화. `/tmp/elsecrew-mini-seed-*`로 작은 시드 생성 성공(`/private/tmp/...`로 기록).
+- **Windows CI(b7234150)**: 새 Node 시험이 `/usr/bin/ditto`(macOS 전용)와 심볼릭 링크 때문에 실패했다. 복사를 `fs.cpSync`(링크는 링크로, 덮어쓰기 없음)로 바꾸고, Windows에서는 junction을 쓴다. 작은 시드 생성 → 복원 → 시드 저장소 git 상태 확인으로 새 복사가 실제 시드에서 동작함을 확인.
+- **검증**: `cargo test -p elsecrew-sidecar --lib -- storage::tests::ledger_append read_latency_seed` 6/6(무시 1, 196초), Node 새 시험 6/6. 이 작업 공간의 `npm test` 전체는 `node_modules` 없음(`typescript` 패키지 없음)으로 14개 파일이 불러오기에서 실패해 CI에 맡긴다. 제품 코드(원장 경로)는 이번에 바꾸지 않았다.
+
+### 2026-12-01 · by Claude Opus 5.5 (claude-opus-5-5) — ADE 실행 시작 중 읽기 지연: 원장 쓰기 증분화 (`orca/ade-read-latency-ledger`, 기준 feature/ade = main 25a577e2)
+조정자 지시 작업. PR #25 실측(작업 중 실행 1개 옆에서 Claude 2·Codex 2 시작, 1초마다 세 읽기)에서 시작 중 파일 읽기/승인 목록/작업 조회 p95가 36.8/36.2/35.9초였고, 원인 후보는 쓰기마다 원장 전체를 재생하는 비용이었다. 현행 설명은 architecture §2 "원장 쓰기 증분화"와 "엔진 루프와 실행 시작"의 합성 측정.
+
+- **합성 측정 도구**: `scripts/m5-read-latency-bench.mjs` + 시드 시험 `read_latency_seed::write_read_latency_seed`(무시 시험, `--make-seed`). 원장 8,666개·45.7MB, 라운드 12회(라운드마다 별도 프로젝트: 프로젝트 기록이 준비된 작업 공간을 모두 담아 한 프로젝트에 작업 100개를 만들면 프로젝트 쓰기가 제곱으로 커져 71.8MB가 됐다). 엔진은 별도 프로세스(stdio, `--stdio-agent-fixture paced-long-stream-read-only`), 계정·공급자·사용자 데이터 없음, 자기 PID만 종료. 조건 고정: 실계정 측정과 같은 debug 엔진(개발 앱은 `target/debug` 엔진을 띄움), 같은 시드를 원본에서 같은 경로로 되살림, 같은 스크립트·같은 시작 시점 수열. 엔진 타이밍 기록에 `ledger.load`·`ledger.replay` 단계를 추가했다.
+  - 함정 1: 시작이 0.4초로 줄자 1초 틱이 시작 구간을 한 번도 맞히지 못했다(따뜻한 구간 12번째 틱 직후 시작 → 위상 고정, 표본 0). 시작 시점을 라운드마다 정해진 수열(0~1초)로 흩고, "시작 중"은 시작 요청이 엔진에 있던 구간과 겹친 읽기로 센다.
+  - 함정 2: 코디네이터 역할이 읽기 전용이라 가짜 실행도 `paced-long-stream-read-only`여야 한다(아니면 handshake 불일치로 거절).
+- **기준선 → 개선 후**(합성, debug 엔진, 실행 시작 48회 모두 수락, 따뜻한 실행 유지):
+
+  | 지표 | 기준선(25a577e2+계측) | 개선 후 |
+  | --- | --- | --- |
+  | 시작 중 파일 읽기/승인 목록/작업 조회 p95(1초 틱) | 9,643/9,602/9,602ms (n=113) | 360/336/336ms (n=5) |
+  | 같은 지표, 250ms 틱(보조, 표본 늘림) | 9,358/9,336/9,336ms (n=434) | 423/397/397ms (n=25) |
+  | 4개 시작 구간(첫 요청~마지막 답) p50 | 9.4초 | 0.41초 |
+  | `run.startAgent` 처리 p50 | 2,033ms | 72ms |
+  | 시작 구간 원장 재생 | 396회·64.0초(한 번 약 160ms) | 0 |
+  | 실행 중(5개) 세 읽기 p95 | 911/882/882ms | 87/63/63ms |
+  | 루프 한 번 최장 점유(폴링) | 1.71초 | 0.28초 |
+
+  - **실계정 수치와 직접 비교할 수 없다.** 실계정(36.8초)은 네이티브 Claude·Codex 시작(확인 작업자·서명 확인·여러 걸음·handshake), Electron IPC, 실제 개발 DB, 작업 중 Codex 1개였다. 합성은 같은 원장 크기·같은 debug 빌드에서 "시작의 쓰기가 원장을 재생하며 루프를 잡는" 구조만 재현하고, 가짜 시작은 요청 하나에서 끝난다. 원장 재생 한 번은 합성 약 160ms, 실측 약 0.6초였다(원장 구성 차이로 추정). 그래서 합성의 개선 배수를 실계정 수치에 곱해 예측하지 않는다. 1초 목표는 합성에서만 확인했다.
+  - release 엔진(3라운드, 옛 분류 방식)에서도 재생 한 번은 약 170ms였다(의존 crate가 개발 빌드에서도 최적화됨, 추정).
+- **증분화**(`storage/ledger_append.rs` `LedgerAppend`): 연산은 `operation_id` UNIQUE 색인으로 찾아 기존 판정 함수에 주고, 집계의 현재 기록은 그 집계의 마지막 이벤트(없으면 최신 압축 기준선)에서 재생과 똑같이 만들어 저장된 행과 대조하며(다르면 `projectionMismatch`로 거절, 아무것도 안 씀), 새 기록은 재생이 접는 바로 그 한 걸음(`ledger_record_after_v1`·`compacted_record_after`)으로 만든다. 쓰기 경계(IMMEDIATE 트랜잭션 하나)·순서·롤백·실패 주입 지점은 그대로이고, 전체 재생 검사는 시작 검사·lifetime 기록·압축·내용 지우기에 남는다. `chat_erasure`의 자체 재생과 마지막 추가는 손대지 않았다.
+- **보존 증명**: `storage/tests/ledger_append.rs` 시험 4개. 같은 무작위 스크립트를 증분 쓰기와 예전 전체 재생(시험 전용 `with_full_replay_oracle`, 같은 인터페이스 뒤의 옛 알고리즘)에 돌려 매 걸음 결과(오류 종류·문구까지)·원장·projection이 같고 `verify_projection_replay`(저장된 projection = 결정적 재생)를 통과한다. V8 6시드×70걸음, V10·V13 각 4시드×70걸음(압축: 이벤트 1,010개 패딩 뒤 정비 400틱, 다시 열기 포함), 끝에서 admission으로 다시 연다. 걸음: 중복·충돌 연산, 틀린·낡은 순번, id 다른·비정규 페이로드, 재사용 이벤트 ID, 조건 틀린 묶음, 삽입 뒤 실패 주입(롤백), 낡은 기록의 후속 메시지, `app_instance`. 돌연변이 확인: 묶음 안의 앞선 쓰기를 무시하게 하면 V8 시드 15838 19걸음, 연산 조회를 빼면 시드 7919 3걸음에서 실패했다(복구함). 그 밖에 저장 행 변조 시 쓰기 거절, 한 묶음의 같은 집계 두 번.
+  - 처음 구현은 실패 주입 지점을 재생 한 걸음 뒤에 두어 기존 시험 `bounded_v6_ready_append_invalidates_but_duplicate_and_conflict_do_not`이 잡았다(주입 오류 대신 id 불일치 오류). `append_then`으로 삽입과 한 걸음 사이에 되돌렸다.
+- **원래 있던 틈(이번 변경 아님, 미수정)**: 압축된 원장의 재생은 페이로드 정규 JSON 여부를 보지 않아, 비정규 페이로드를 직접 `append_event`하면 예전에도 지금도 커밋되고 다음 시작 검사에서 거절된다(`source column is not valid canonical JSON`). 제품 쓰기는 늘 `canonical_json_v1`을 거쳐 닿지 않는다.
+- **검증**: `cargo test --workspace` core 272·protocol 75·sidecar 997(무시 47)·stdio 통합 16 실패 0(sidecar 1065초). 새 시험 4개 통과(압축 묶음 164초, CI `storage-b` 묶음에 들어감). `git diff --check`, `m5:check:history`.
+- **PR #28**(base `feature/ade`): CI(87e553d3) 8개 모두 통과, CLEAN·MERGEABLE. `sidecar (macos, chat)`은 두 번 시험 전에 취소됐다(주석 "The job was not acquired by Runner of type hosted even after multiple attempts", macOS arm64 실행기 용량 부족, 단계 0개). 세 번째에 통과. `test (macos-latest)` 첫 실행은 렌더러 스모크 `older conversation page` 시간 초과(sidecar 안 쓰는 화면 시험, 이번 변경 무관)였고 재실행 통과.
+- **남은 것**: 실계정 재측정(범위 밖, 승인 필요)으로 네이티브 시작에서 1초를 확인해야 한다. 네이티브 시작은 확인·서명·handshake 걸음이 더 있고, 합성 개선 뒤 남은 루프 점유는 실행 폴링(최장 0.28초)과 정비 틱(최장 71ms)이다. Codex `failed at initialize`는 별도.
+
 ### 2026-12-01 · by Claude Opus 5.5 (claude-opus-5-5) — ADE 안정화 A 후속: 소유 미확인 그룹원 기록·불안정 시험 (`orca/ade-stab-a-followup`, 기준 feature/ade 99f05fd8)
 PR #25는 Codex 머지 가능 판정 뒤 `feature/ade`에 병합됐다(99f05fd8). 남은 두 가지만 다룬다.
 
@@ -397,7 +477,7 @@ PR #18 머지(68503092) 뒤 WIP(afaaa370)를 그 위로 옮겨 이어 갔다. �
   - 공급자 동시 실행(PR-B): CLI는 같은 설정 폴더의 프로세스끼리 토큰 갱신을 스스로 잠근다(Claude 2.1.328 `.oauth_refresh.lock`, Codex 0.167.2 `auth.lock`, 문자열 근거). sidecar가 직접 하는 Claude 갱신은 그 잠금을 잡지 않으므로, 실행이 살아 있을 때는 하지 않아야 한다.
   - PR-B(2026-11-27): 잠금은 두 종류다. 배타 `<provider>-login.pending`(로그인·설치·엔진의 Claude 갱신)과 실행마다의 `<provider>-run-<id>.pending`(실행·모델 목록·확인). 아래 "공급자 fence 경합(2026-11-12)"의 "모두 같은 잠금 공유"는 이제 배타 쪽에만 해당한다.
   - 같은 프로필을 여러 실행이 쓰면 생기는 것: Claude 프로필 `tmp/`의 다른 실행 소켓(실행 잠금에 기록된 살아 있는 프로세스 것만 인정), 목록과 확인 사이에 사라지는 프로필 항목(건너뜀).
-  - 실행 시작은 ADE 안정화 A(2026-11-27)부터 단계로 돈다: 명령 만들기(서명 확인)는 작업자, 예약·잠금·실행·기록은 루프의 한 걸음, 한 바퀴에 무거운 걸음 하나(`agent_start.rs`). 13~18초의 대부분은 서명 실행 파일을 매번 전체 해시하던 비용이었다(스탬프 비교로 바꿈). 확인 결과 재확인(25초)은 걷어 냈고 Claude 초기화 기한 보정은 다른 긴 점유 때문에 남겼다. 남은 루프 점유의 주원인은 원장 쓰기 한 번마다 이벤트 전체를 재생하는 비용이다(개발 DB 46MB에서 쓰기 약 0.6초, 시작 걸음 3.5~5초). Codex는 긴 답이 매우 느리다(1~300 단어 약 290초).
+  - 실행 시작은 ADE 안정화 A(2026-11-27)부터 단계로 돈다: 명령 만들기(서명 확인)는 작업자, 예약·잠금·실행·기록은 루프의 한 걸음, 한 바퀴에 무거운 걸음 하나(`agent_start.rs`). 13~18초의 대부분은 서명 실행 파일을 매번 전체 해시하던 비용이었다(스탬프 비교로 바꿈). 확인 결과 재확인(25초)은 걷어 냈고 Claude 초기화 기한 보정은 다른 긴 점유 때문에 남겼다. 원장 쓰기마다 이벤트 전체를 재생하던 비용(개발 DB 46MB에서 쓰기 약 0.6초)은 2026-12-01 증분화로 없앴다(`storage/ledger_append.rs`: 연산은 색인, 집계 기록은 그 집계의 마지막 이벤트에서 만들고 저장 행과 대조, 새 기록은 재생 한 걸음; 동등성은 옛 전체 재생과의 비교 속성 시험). 쓰기 경로를 새로 만들 때 `load_events`+전체 재생으로 되돌리지 않는다. Codex는 긴 답이 매우 느리다(1~300 단어 약 290초).
 - **실제 앱 시험의 함정(2026-11-26, ADE V)**
   - 앱 전용 로그인은 프로필 안에 있다(Codex `…/m5/codex-profile-v1/auth.json`, Claude는 설정 폴더 경로 해시로 구분된 Keychain 항목). 그래서 임시 `--user-data-dir`로는 실제 실행이 안 된다.
   - 개발 앱 창이 다른 창에 완전히 가려지면 macOS Electron이 `hide`를 보내 미리보기가 숨고, rAF도 멈춘다. CDP 측정 중 "뷰가 안 보임"은 이것부터 의심한다(창을 앞으로 가져오면 다시 보인다).
