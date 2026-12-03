@@ -1,6 +1,7 @@
 import { validateProjectCatalogResult, type TeamTaskCancelRequest } from "./contracts/project-catalog-v1.ts";
 import { ko, type MessageKey } from "../locales/ko.ts";
 import { chatNotice, recoveryConfirmation, agentContextConfirmation, type ChatNoticeKey, type ChatNoticeContext } from "./chat-notice.ts";
+import { readConnections } from "./provider-connections.ts";
 type ChatErrorKey = Extract<MessageKey, `m5.chatError.${string}`>;
 import type { M5BridgeV3 } from "./contracts/bridge-v3.ts";
 import type { M5BridgeV4 } from "./contracts/bridge-v4.ts";
@@ -386,7 +387,14 @@ export class ChatUiController {
     if (!profile) return;
     const roleName = chat.roleDefinitions?.find((item) => item.roleId === roleId)?.name;
     this.#set({ agentStartingRoleId: roleId, error: null, ...chatNotice("m5.agentNotice.checking", { roleId, runtime: profile.runtime, roleName }) });
+    // The engine refuses an agent not connected in the app (its pre-run check):
+    // say that, with the way to connect, instead of a failed run.
+    const disconnected = () => this.#set({ ...chatNotice("m5.agentNotice.blocked", { roleId, runtime: profile.runtime, reason: "providerDisconnected", roleName }) });
     try {
+      if (await providerDisconnected(profile.runtime)) {
+        if (this.#live(generation) && this.#state.activeChat?.chatId === chat.chatId) disconnected();
+        return;
+      }
       const capability = await whileProviderBusy(() => bridge.getAgentCapabilities({ runtime: profile.runtime, refresh: true, chatId: chat.chatId, roleId }),
         () => this.#live(generation) && this.#state.activeChat?.chatId === chat.chatId);
       if (!this.#live(generation) || this.#state.activeChat?.chatId !== chat.chatId) return;
@@ -430,6 +438,11 @@ export class ChatUiController {
         if (/waits its turn/.test(error instanceof Error ? error.message : String(error))) {
           this.#set({ ...chatNotice("m5.chatNotice.waitingTurn") });
           void this.#hydrateChat(chat, generation).catch(() => undefined);
+          return;
+        }
+        // Disconnected while it was being checked: the same answer as above.
+        if (await providerDisconnected(profile.runtime)) {
+          if (this.#live(generation) && this.#state.activeChat?.chatId === chat.chatId) disconnected();
           return;
         }
         this.#set({ notice: null });
@@ -616,6 +629,10 @@ export function isProviderBusy(error: unknown): boolean {
   return error instanceof Error && error.message.includes("another provider check currently owns this profile");
 }
 
+/** True only when the app's connection settings say this agent is off; unknown counts as connected (the engine decides). */
+async function providerDisconnected(runtime: RoleProfileV1["runtime"]): Promise<boolean> {
+  try { return (await readConnections())[runtime] === false; } catch { return false; }
+}
 export async function whileProviderBusy<T>(ask: () => Promise<T>, stillWanted: () => boolean,
   { waitMs = 60_000, everyMs = 1_000, sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)) } = {}): Promise<T> {
   const until = Date.now() + waitMs;

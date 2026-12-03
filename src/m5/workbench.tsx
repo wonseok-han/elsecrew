@@ -703,32 +703,60 @@ function M5WorkbenchReady({ bridge }: { bridge: SupportedM5Bridge }) {
   // a first task never needs a trip to the settings screen. Saved like any
   // settings change; a provider without one recommendation leaves the choice
   // to the user.
-  const [recommendationMissing, setRecommendationMissing] = useState(false);
+  // null: nothing in the way. "none": a provider has no single recommendation
+  // (the user picks). "failed": a list could not be read; it is checked again
+  // on "Try again" and whenever a connection changes (no detour via settings).
+  const [recommendation, setRecommendation] = useState<"none" | "failed" | null>(null);
+  const [recommendationChecking, setRecommendationChecking] = useState(false);
+  const recommendationMissing = recommendation !== null;
   // "View all" in the changes panel: every file's comparison in the editor area.
   const [allChanges, setAllChanges] = useState<{ focus: { path: string; at: number } | null } | null>(null);
   useEffect(() => { setAllChanges(null); }, [snapshot.project?.id, snapshot.workspace?.workspaceIdentity, snapshot.diffFile]);
-  useEffect(() => setRecommendationMissing(false), [chat.settings?.projectId, chat.settings?.revision]);
+  useEffect(() => setRecommendation(null), [chat.settings?.projectId, chat.settings?.revision]);
   // The engine refuses an agent that is not connected in the app: its list is
   // not asked for, and the new-task window names it as the reason instead.
   const [providerConnections] = useProviderConnections(admissionReady);
+  /** The team with every missing model recommended, or null; throws when a list cannot be read. Reads only. */
+  const recommendTeam = async (team: ReturnType<typeof roleSettingsAsV3>, refresh = false) => {
+    if (!window.m5Models) return null;
+    const catalogs = new Map<RoleProfileV1["runtime"], Awaited<ReturnType<typeof loadModels>>["models"]>();
+    for (const runtime of new Set(team.roles.map(role => role.runtime))) {
+      if (connectedOf(providerConnections, runtime) === false) continue;
+      catalogs.set(runtime, (await loadModels(runtime, input => window.m5Models!.request(input), refresh)).models);
+    }
+    return withRecommendedModels(team.roles, catalogs);
+  };
   const fillRecommendedRoles = async (): Promise<boolean> => {
     const settings = chatController.snapshot().settings;
     if (!settings) return false;
     const team = roleSettingsAsV3(settings);
     if (team.roles.every(role => hasUsableModel(role.runtime, role.modelSelector))) return true;
-    if (!window.m5Models) { setRecommendationMissing(true); return false; }
+    let filled: Awaited<ReturnType<typeof recommendTeam>>;
+    try { filled = await recommendTeam(team); } catch { setRecommendation("failed"); return false; }
+    if (!filled) { setRecommendation("none"); return false; }
     try {
-      const catalogs = new Map<RoleProfileV1["runtime"], Awaited<ReturnType<typeof loadModels>>["models"]>();
-      for (const runtime of new Set(team.roles.map(role => role.runtime))) {
-        if (connectedOf(providerConnections, runtime) === false) continue;
-        catalogs.set(runtime, (await loadModels(runtime, input => window.m5Models!.request(input))).models);
-      }
-      const filled = withRecommendedModels(team.roles, catalogs);
-      if (!filled) { setRecommendationMissing(true); return false; }
       await chatController.updateSettings(filled, team.roleDefinitions);
       return chatController.snapshot().settings?.revision !== settings.revision;
-    } catch { setRecommendationMissing(true); return false; }
+    } catch { setRecommendation("failed"); return false; }
   };
+  /** "Try again" and a changed connection: read the lists again, store nothing (Send still saves). */
+  const recheckRecommendation = async () => {
+    const settings = chatController.snapshot().settings;
+    if (!settings || recommendationChecking) return;
+    const team = roleSettingsAsV3(settings);
+    const missing = team.roles.filter(role => !hasUsableModel(role.runtime, role.modelSelector));
+    if (!missing.length) { setRecommendation(null); return; }
+    // An agent such a role needs is off: nothing to conclude until it is back (the window says connect).
+    if (missing.some(role => connectedOf(providerConnections, role.runtime) === false)) return;
+    setRecommendationChecking(true);
+    // Read the lists again rather than a remembered one: that is what "Try again" means.
+    try { setRecommendation((await recommendTeam(team, true)) ? null : "none"); }
+    catch { setRecommendation("failed"); }
+    finally { setRecommendationChecking(false); }
+  };
+  // A provider back (reconnected, or its sign-in rechecked): a failed or empty check runs again by itself.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on a changed connection only
+  useEffect(() => { if (recommendation !== null) void recheckRecommendation(); }, [providerConnections]);
   /** The first task's separate yes, for the permissions now shown (Q9). */
   const firstSetupAgreed = setupConfirmed && firstPermissions !== null && firstPermissions.projectId === snapshot.project?.id;
   const createChat = async () => {
@@ -756,6 +784,8 @@ function M5WorkbenchReady({ bridge }: { bridge: SupportedM5Bridge }) {
   // What keeps the new task from starting: an agent to connect, then a model to pick.
   const startTeam = chat.settings ? roleSettingsAsV3(chat.settings) : null;
   const startCheck = startTeam ? newTaskStartCheck(startTeam.roles, providerConnections, role => hasUsableModel(role.runtime, role.modelSelector), recommendationMissing) : null;
+  // A role the pre-run check refused because its agent is not connected in the app.
+  const offAgent = chat.noticeKey === "m5.agentNotice.blocked" && chat.noticeContext?.reason === "providerDisconnected" ? chat.noticeContext : null;
   const connectForNewTask = () => { const runtime = startCheck?.notConnected?.runtimes[0]; if (!runtime) return; setNewChatOpen(false); revealConnection(loginProviderOf(runtime)); };
   const startRoleNames = (roleIds: readonly string[]) => roleIds.map(roleId => roleLabel(roleId, startTeam?.roleDefinitions ?? [], t)).join(", ");
   const openRoleSettings = (fromNewChat = false) => {
@@ -1016,7 +1046,12 @@ function M5WorkbenchReady({ bridge }: { bridge: SupportedM5Bridge }) {
           : null].filter(error => error !== null)}
         // One place per sentence: a notice an open dialog or the admission
         // banner already says is not repeated as a toast (D4⑥).
-        notice={chat.notice && !newChatOpen && !settingsOpen ? { text: formatChatNotice(chat, lang), tone: chatNoticeTone(chat.noticeKey), action: chatConnectionTarget(chat) ? <button type="button" className="m5-secondary" disabled={!admissionReady} onClick={() => {
+        notice={chat.notice && !newChatOpen && !settingsOpen ? { text: formatChatNotice(chat, lang), tone: chatNoticeTone(chat.noticeKey), action: offAgent
+          // Not connected in the app: connect first; once it is, start that role again (the person's click, never by itself).
+          ? connectedOf(providerConnections, offAgent.runtime) === true
+            ? <button type="button" className="m5-secondary m5-notice-retry-start" disabled={!admissionReady || chat.switching} onClick={() => void chatController.startAgent(offAgent.roleId, lang)}>{t("m5.agentNotice.retryStart")}</button>
+            : <button type="button" className="m5-secondary m5-notice-connect" disabled={!admissionReady} onClick={() => revealConnection(loginProviderOf(offAgent.runtime))}>{t("m5.newTask.connect")}</button>
+          : chatConnectionTarget(chat) ? <button type="button" className="m5-secondary" disabled={!admissionReady} onClick={() => {
         const provider = chatConnectionTarget(chat);
         if (provider) revealConnection(provider);
       }}>{t("m5.setup.openConnection", { name: chatConnectionTarget(chat) === "codex" ? "Codex" : "Claude Code" })}</button> : undefined }
@@ -1112,7 +1147,10 @@ function M5WorkbenchReady({ bridge }: { bridge: SupportedM5Bridge }) {
             {startCheck?.notConnected && (startCheck.notConnected.blocking || startCheck.notConnected.coordinator) && <div className="m5-new-task-connect m5-banner m5-banner-attention" role="alert">
               <p>{t(startCheck.notConnected.blocking ? "m5.newTask.notConnected" : "m5.newTask.coordinatorNotConnected", { names: startCheck.notConnected.runtimes.map(runtimeName).join(", "), roles: startRoleNames(startCheck.notConnected.roleIds) })}</p>
               <button type="button" className="m5-secondary" disabled={!admissionReady} onClick={connectForNewTask}>{t("m5.newTask.connect")}</button></div>}
-            {startCheck?.modelMissing && <p className={`m5-team-unselected m5-banner ${startCheck.modelMissing.blocking ? "m5-banner-attention" : ""}`.trim()} role="status">{t(startCheck.modelMissing.blocking ? "m5.firstChat.unselectedModels" : "m5.firstChat.recommendedModels", { roles: startRoleNames(startCheck.modelMissing.roleIds) })}</p>}
+            {startCheck?.modelMissing && (recommendation === "failed" && startCheck.modelMissing.blocking
+              ? <div className="m5-team-unselected m5-new-task-recommend-failed m5-banner m5-banner-attention" role="alert"><p>{t("m5.firstChat.recommendationFailed", { roles: startRoleNames(startCheck.modelMissing.roleIds) })}</p>
+                <button type="button" className="m5-secondary" disabled={!admissionReady || recommendationChecking} onClick={() => void recheckRecommendation()}>{t(recommendationChecking ? "m5.roles.busy" : "m5.roles.models.retry")}</button></div>
+              : <p className={`m5-team-unselected m5-banner ${startCheck.modelMissing.blocking ? "m5-banner-attention" : ""}`.trim()} role="status">{t(startCheck.modelMissing.blocking ? "m5.firstChat.unselectedModels" : "m5.firstChat.recommendedModels", { roles: startRoleNames(startCheck.modelMissing.roleIds) })}</p>)}
             <section className="m5-new-task-start" aria-label={t("m5.newTask.startPoint")}>
               <strong>{t("m5.newTask.startPoint")}</strong>
               <p className="m5-first-chat-note">{sourceChanges?.applies

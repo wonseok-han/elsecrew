@@ -2,6 +2,20 @@
 
 최신 macOS visible combined 측정(2026-11-10, HEAD1ebf8383)은 유휴441.58MiB만400MiB 기준을 초과했다. 최대746.36MiB·잔류증분33.34MiB·입력29.7ms·main/renderer long-task35.653/55ms는 이번 단회에서 기준 이내다. 진단 FAIL이며 전체G6/10회 반복 통과는 아니다. 시험 앱/임시 프로젝트는 정리했다. 유휴 예산은 사용자 승인으로512MiB로 변경했으며 과거 FAIL은 보존한다. Windows 후보076e23a0 추가CI 승인·실제 재검증 및 최종 통합·출시 검증이 남는다.
 
+### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — PR #30 독립 QA 보류 3건(F1~F3) 수정 (`orca/ade-models-connect-guide`, 기준 6402c8af)
+
+- F1(역할 화면): 연결이 해제돼도 이전에 받은 목록이 남아 모델·추론 선택 상자를 조작할 수 있었다. 이제 연결이 확인되지 않으면 두 상자를 끈다(disabled라 키보드 포커스도 받지 않음). 저장된 모델은 지우지 않고 그대로 보여 준다(`showSavedModel`).
+- F2(새 작업 창): 추천 조회 실패가 설정 revision이 바뀔 때만 풀렸다. 상태를 `recommendation: "none" | "failed" | null`로 나눴다. "failed"는 '다시 시도'가 있는 경고(`.m5-new-task-recommend-failed`)로 보여 준다. '다시 시도'와 연결 변경 시 자동 재확인은 목록을 새로 읽기만 하고 저장하지 않는다(refresh, 저장은 보내기 때만). 모델 없는 역할의 공급자가 미연결인 동안에는 결론을 내리지 않는다.
+- F3(작업 화면): 총괄 실행 전 확인이 미연결로 거부되면 '선택한 역할·모델을 지금 실행할 수 없어요' 오류만 나왔다. 이제 `startAgent`가 먼저 연결 상태를 읽는다. 미연결이면 엔진에 묻지 않고 `m5.agentNotice.blocked`(reason `providerDisconnected`, "앱에서 연결하지 않아") 안내를 띄운다. 확인 도중 끊긴 경우도 같은 안내로 처리한다. 안내 버튼은 미연결이면 '연결하기'(설정 › 에이전트, 해당 공급자), 연결된 뒤에는 '다시 시작'(사람이 누를 때만 시작)이다. 설정에서 돌아오면 같은 작업과 작성 중이던 목표가 그대로 있다.
+- 유지: sidecar 연결 관문, 연결 승인 흐름, 공급자 없이 작업 공간을 만드는 흐름(6402c8af)은 바꾸지 않았다.
+- 시험(재현 절차는 PR 코멘트에 있음):
+  - renderer smoke `tests/m5-renderer-mount-smoke.mts`(러너 `tests/m5-renderer-smoke-runner.cjs`)에 'QA F1' 단계(역할 화면 재해제), 'QA F3' 단계(작업 화면 거부 → 연결하기 → 복귀 → 다시 시작), 'QA F2' 단계(첫 작업 창 추천 실패 → 재연결 자동 재확인 → 복구 → 다시 실패 → 다시 시도 복구)를 추가했다.
+  - 가짜 bridge는 `getAgentCapabilities`도 미연결이면 거부하고, `m5SmokeModelFailures`·`m5SmokeBlankModelRoles`·`m5SmokeCapabilityChecks`를 추가했다.
+  - 단위 시험 `tests/m5-g5a-public-event-ui.test.mts`에 'QA F3' 2건을 추가했다.
+  - 수정 전 6402c8af에서 F1·F3·F2 smoke 변형과 F3 단위 2건이 각각 해당 단계에서 실패했다(증거: worktree `models-report/qa-before-fix-6402c8af/`, 커밋하지 않음).
+  - 수정 후: `pnpm build`, `npm test` 1081/1081, renderer smoke dark·light, 로컬 네이티브 smoke 3종 통과. 스크린샷은 `models-report/qa-after-fix-{dark,light}/`의 01d, 16a, 16b, 24b, 24c다.
+- 남은 일: PR CI 확인, 독립 QA 재검증.
+
 ### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — 역할 모델 목록·공급자 연결 안내 수정 (`orca/ade-models-connect-guide`, 기준 feature/ade = main cfb92015)
 
 - 한 일: 아래 조사(같은 날 엔트리)를 바탕으로 오너 승인 범위를 구현했다.

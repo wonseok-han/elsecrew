@@ -6,7 +6,7 @@ import { roleLabel } from "./role-names.ts";
 export type ChatNoticeKey = Extract<MessageKey, `m5.chatNotice.${string}` | `m5.chatError.${string}` | "m5.agentNotice.checking" | "m5.agentNotice.ready" | "m5.agentNotice.blocked">;
 export type ChatNoticeContext = { roleId: RoleProfileV1["roleId"]; runtime: RoleProfileV1["runtime"]; reason?: string | null; roleName?: string };
 type Notice = { notice: string | null; noticeKey?: ChatNoticeKey; noticeContext?: ChatNoticeContext };
-const causes = ["platformUnsupported", "notInstalled", "installationIncomplete", "unsupportedVersion", "notAuthenticated", "authExpired", "capabilityUnknown", "exactModelUnavailable"] as const;
+const causes = ["platformUnsupported", "notInstalled", "installationIncomplete", "unsupportedVersion", "notAuthenticated", "authExpired", "capabilityUnknown", "exactModelUnavailable", "providerDisconnected"] as const;
 
 export function formatChatNotice(value: Notice, lang: "ko" | "en"): string {
   if (!value.noticeKey) return value.notice ?? "";
@@ -38,6 +38,6 @@ export function agentContextConfirmation(total: number, lang: "ko" | "en"): stri
 export function chatConnectionTarget(value: Notice): "codex" | "claude" | null {
   if (value.noticeKey !== "m5.agentNotice.blocked" || !value.noticeContext) return null;
   const { reason, runtime } = value.noticeContext;
-  if (!["notInstalled", "installationIncomplete", "unsupportedVersion", "notAuthenticated", "authExpired"].includes(reason ?? "")) return null;
+  if (!["notInstalled", "installationIncomplete", "unsupportedVersion", "notAuthenticated", "authExpired", "providerDisconnected"].includes(reason ?? "")) return null;
   return runtime === "codex" ? "codex" : "claude";
 }

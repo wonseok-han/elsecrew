@@ -382,6 +382,11 @@ export function RoleSettings({ navigationGuard, settings, disabled, feedback, on
   const selected = roles.find(role => role.roleId === selectedRole) ?? roles[0]!;
   const selectedDefinition = team.roleDefinitions.find(item => item.roleId === selected.roleId);
   const coordinatorSelected = selected.roleId === "coordinator";
+  // While the agent is not connected (or not yet known) a remembered list is
+  // not offered: nothing can be picked, by pointer or keyboard, and the saved
+  // model stays shown and kept as it is.
+  const selectedConnectedNow = connected(selected.runtime) === true;
+  const showSavedModel = Boolean(selected.modelSelector) && (usable(selected) || !selectedConnectedNow);
   const modelState = modelListState({ connected: connected(selected.runtime), loading: choicesBusy, failed: choiceFailure?.runtime === selected.runtime, models: choices.get(selected.roleId) });
   const addMenu = (index: number, anchor: string | null) => <div className="m5-team-menu m5-team-add-menu" role="menu" aria-label={t("m5.roles.addMenu")}
     onKeyDown={event => menuKeys(event, () => anchor ? menuButtons.current.get(anchor) : listRef.current?.querySelector<HTMLButtonElement>(".m5-team-add-button"))}>
@@ -491,12 +496,12 @@ export function RoleSettings({ navigationGuard, settings, disabled, feedback, on
         choiceEpoch.current++; setChoices(new Map()); setChoiceFailure(null);
         setTeam(old => updateProfile(old, selected.roleId, { runtime: event.target.value as RoleProfileV1["runtime"], modelSelector: "", reasoningEffort: null }));
       }}><option value="codex">Codex</option><option value="claude-code">Claude Code</option></select></label>
-      <label>{t("m5.roles.model")}<select disabled={editing || !choices.get(selected.roleId)?.length} value={usable(selected) ? selected.modelSelector : ""} onChange={event => pickModel(selected, event.target.value)}>
+      <label>{t("m5.roles.model")}<select disabled={editing || !selectedConnectedNow || !choices.get(selected.roleId)?.length} value={showSavedModel ? selected.modelSelector : ""} onChange={event => pickModel(selected, event.target.value)}>
         <option value="">{t("m5.roles.chooseModel")}</option>
-        {usable(selected) && !choices.get(selected.roleId)?.some(model => model.modelSelector === selected.modelSelector) && <option value={selected.modelSelector}>{selected.modelSelector} · {t("m5.roles.savedModel")}</option>}
+        {showSavedModel && !choices.get(selected.roleId)?.some(model => model.modelSelector === selected.modelSelector) && <option value={selected.modelSelector}>{selected.modelSelector} · {t("m5.roles.savedModel")}</option>}
         {choices.get(selected.roleId)?.map(model => <option key={model.modelSelector} value={model.modelSelector}>{model.modelSelector}{model.resolvedModel ? ` · ${model.resolvedModel}` : ""}{model.isDefault ? ` · ${t("m5.roles.providerDefault")}` : ""}</option>)}
       </select></label>
-      <label>{t("m5.roles.reasoning")}<select disabled={editing || !choices.get(selected.roleId)} value={selected.reasoningEffort ?? ""} onChange={event => change(selected.roleId, "reasoningEffort", event.target.value || null)}>
+      <label>{t("m5.roles.reasoning")}<select disabled={editing || !selectedConnectedNow || !choices.get(selected.roleId)} value={selected.reasoningEffort ?? ""} onChange={event => change(selected.roleId, "reasoningEffort", event.target.value || null)}>
         <option value="" disabled={selected.runtime === "codex"}>{t("m5.roles.default")}</option>
         {selected.reasoningEffort && !choices.get(selected.roleId)?.find(model => model.modelSelector === selected.modelSelector)?.reasoningEfforts.includes(selected.reasoningEffort) && <option value={selected.reasoningEffort}>{selected.reasoningEffort} · {t("m5.roles.savedModel")}</option>}
         {choices.get(selected.roleId)?.find(model => model.modelSelector === selected.modelSelector)?.reasoningEfforts.map(effort => <option key={effort} value={effort}>{effort}</option>)}

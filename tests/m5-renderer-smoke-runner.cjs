@@ -180,6 +180,18 @@ app.whenReady().then(async () => {
     const retries = window.m5SmokeModelQueries.length;
     [...failedNotice.querySelectorAll('button')].find(button => button.textContent === '다시 시도').click();
     await ${waitFor("modelState() === 'ready' && window.m5SmokeModelQueries.length > retries", "retry after a failed model list")};
+    // QA F1: disconnected again, the list shown before is not offered: no pointer or
+    // keyboard choice (a disabled control takes no focus), and the saved model stays.
+    await connectAgent('codex', false);
+    await ${waitFor("modelState() === 'notConnected'", "list hidden once disconnected")};
+    const [, cachedModel, cachedEffort] = document.querySelectorAll('#m5-role-editor select');
+    if (!cachedModel.disabled || !cachedEffort.disabled) throw new Error('QA F1: a remembered model list stays usable while its agent is not connected');
+    cachedModel.focus();
+    if (document.activeElement === cachedModel) throw new Error('QA F1: the disconnected model list still takes keyboard focus');
+    if (cachedModel.value !== 'test-model' || cachedEffort.value !== 'medium' || !document.querySelector('.m5-team-row-text small').textContent.includes('test-model')) throw new Error('QA F1: the saved model was not kept while disconnected');
+    ${capture("01d-roles-disconnected-cached")}
+    await connectAgent('codex', true);
+    await ${waitFor("modelState() === 'ready' && !document.querySelectorAll('#m5-role-editor select')[1].disabled && document.querySelectorAll('#m5-role-editor select')[1].value === 'test-model'", "list usable again once connected, saved model kept")};
     // The Claude Code member: its agent is not connected yet, so nothing is asked for.
     document.querySelectorAll('.m5-team-select')[3].click();
     await ${waitFor("modelState() === 'notConnected' && document.querySelector('#m5-role-editor .m5-role-models').textContent.includes('Claude Code')", "Claude member waits for a connection")};
@@ -910,7 +922,27 @@ app.whenReady().then(async () => {
     } finally { goalLabel.textContent = savedLabel; }
     if (document.querySelector('.m5-files').getAttribute('aria-label') !== 'Files' || document.querySelector('.m5-tree-pages')) throw new Error('file navigation not translated');
     if (JSON.stringify(previousMessages) !== JSON.stringify([...document.querySelectorAll('.m5-story-flow :is(.m5-user-bubble, .m5-story-message, .m5-member-report) p')].map(node => node.textContent))) throw new Error('language change translated user messages');
+    // QA F3: the coordinator's agent is not connected, so its pre-run check is refused.
+    // The notice says so with 'Connect' (no request reaches the engine); back from the
+    // agents page the same task and the drafted goal are there, and 'Start again' starts it.
+    await window.m5SmokeConnect('codex', false);
+    const capabilityChecks = window.m5SmokeCapabilityChecks.length;
+    const noticeButton = name => document.querySelector('.m5-notice-toast ' + name);
+    const taskTitle = document.querySelector('.m5-chat-chip.selected .m5-chat-goal')?.textContent;
     document.querySelector('.m5-followup button[type=submit]').click();
+    await ${waitFor("noticeButton('.m5-notice-connect')?.textContent === 'Connect'", "QA F3: refused start offers to connect")};
+    const refused = noticeButton('.m5-notice-connect').closest('.m5-notice-toast');
+    if (!refused.textContent.includes('Codex') || !refused.textContent.includes("isn't connected in the app")) throw new Error('QA F3: the refusal does not name the agent and the cause: ' + refused.textContent);
+    if (window.m5SmokeShortStarts.length !== 0 || window.m5SmokeCapabilityChecks.length !== capabilityChecks) throw new Error('QA F3: a start or pre-run check was sent for an agent that is not connected');
+    ${capture("16a-task-not-connected")}
+    noticeButton('.m5-notice-connect').click();
+    await ${waitFor("!document.querySelector('.m5-app-settings').hidden && document.querySelector('[aria-label=\"Codex connection\"]')?.getClientRects().length > 0", "QA F3: connect opens the agents page from the task")};
+    await window.m5SmokeConnect('codex', true);
+    document.querySelector('.m5-app-settings > header button').click();
+    await ${waitFor("document.querySelector('.m5-app-settings').hidden && noticeButton('.m5-notice-retry-start')?.textContent === 'Start again'", "QA F3: back on the task, ready to start again")};
+    if (!taskTitle || document.querySelector('.m5-chat-chip.selected .m5-chat-goal')?.textContent !== taskTitle || goalInput.value !== '새 목표 초안') throw new Error('QA F3: returning from the agents page lost the task or the drafted goal');
+    ${capture("16b-task-reconnected")}
+    noticeButton('.m5-notice-retry-start').click();
     await ${waitFor("[...document.querySelectorAll('.m5-story-flow :is(.m5-user-bubble, .m5-story-message, .m5-member-report) p')].some(node => node.textContent === '설명을 추가해 주세요.') && document.querySelector('#m5-followup-text').value === ''", "persisted follow-up visible and input cleared")};
     ${capture("16-team-conversation")}
     await ${waitFor("window.m5SmokeShortStarts.length === 1", "followup sends coordinator without role selection")};
@@ -1168,6 +1200,8 @@ app.whenReady().then(async () => {
   }
   // This part starts on the home screen: the open project would come back by itself after the reload (last session).
   await window.webContents.executeJavaScript("localStorage.removeItem('elsecrew.m5.lastProject.v1')");
+  // QA F2 (below): no remembered model list after the reload, so a list that cannot be read is not hidden by one.
+  await window.webContents.executeJavaScript("localStorage.removeItem('elsecrew.m5.models.v1:codex'); localStorage.removeItem('elsecrew.m5.models.v1:claude-code')");
   // ADE U6: notifications from two projects, one task with two open requests and three settled ones.
   await window.webContents.executeJavaScript(`(() => {
     const now = Date.now(), at = minutes => new Date(now - minutes * 60000).toISOString();
@@ -1184,6 +1218,8 @@ app.whenReady().then(async () => {
   })()`);
   await window.loadURL("m5smoke://m5/index.html");
   await window.webContents.executeJavaScript(`(async () => {
+    // QA F2: Codex's list cannot be read for now (a busy provider), from its connection on.
+    window.m5SmokeModelFailures = { codex: 'synthetic provider busy' };
     await ${waitFor("[...document.querySelectorAll('[aria-label=\"Codex 연결\"] button')].some(button => button.textContent === '연결하기' && !button.disabled)", "connection preference fixture after reload")};
     [...document.querySelectorAll('[aria-label="Codex 연결"] button')].find(button => button.textContent === '연결하기').click();
     await ${waitFor("document.querySelector('[aria-label=\"Codex 연결\"]')?.textContent.includes('로그인이 연결됐어요')", "saved login after reconnect")};
@@ -1303,6 +1339,54 @@ app.whenReady().then(async () => {
     if (!document.querySelector('.m5-new-chat-dialog [type=submit]').disabled) throw new Error('send must wait for the first-task yes (Q9)');
     document.querySelector('.m5-first-chat-confirm input').click();
     await ${waitFor("!document.querySelector('.m5-new-chat-dialog [type=submit]').disabled", "send after the first-task yes")};
+    // QA F2: the project's team as stored now has a planning role without a model (a fresh
+    // team). Read again from the team page; back on the draft the separate yes is asked again.
+    window.m5SmokeBlankModelRoles = ['planning'];
+    [...document.querySelectorAll('.m5-new-chat-dialog button')].find(button => button.getAttribute('aria-label') === '이 프로젝트의 팀 역할 바꾸기').click();
+    await ${waitFor("document.querySelector('.m5-settings-dialog')?.open", "QA F2: team page from the first task")};
+    [...document.querySelectorAll('.m5-settings-dialog button')].find(button => button.textContent === '저장된 설정 다시 불러오기').click();
+    await ${waitFor("document.querySelectorAll('.m5-settings-dialog .m5-team-select').length === 4", "QA F2: team without a planning model read")};
+    [...document.querySelectorAll('.m5-settings-dialog button')].find(button => button.textContent === '작성 중인 새 작업으로 돌아가기').click();
+    await ${waitFor("document.querySelector('.m5-new-chat-dialog')?.open && !document.querySelector('.m5-settings-dialog') && !document.querySelector('.m5-first-chat-confirm input').disabled", "QA F2: back on the first task")};
+    if (document.querySelector('.m5-new-chat-form input').value !== 'README를 다듬어 줘') throw new Error('QA F2: the drafted goal was lost on the way');
+    if (!document.querySelector('.m5-first-chat-confirm input').checked) document.querySelector('.m5-first-chat-confirm input').click();
+    await ${waitFor("!document.querySelector('.m5-new-chat-dialog [type=submit]').disabled", "QA F2: send after the yes again")};
+    // Send fills the missing model from the recommendation; the list cannot be read
+    // now, so the window says so with 'Try again' and Send waits. No detour via settings:
+    // a changed connection checks again by itself, and 'Try again' does on request.
+    const sendFirst = () => document.querySelector('.m5-new-chat-dialog [type=submit]');
+    const recommendFailed = () => document.querySelector('.m5-new-chat-dialog .m5-new-task-recommend-failed');
+    const codexQueries = () => window.m5SmokeModelQueries.filter(runtime => runtime === 'codex').length;
+    sendFirst().click();
+    await ${waitFor("recommendFailed() && sendFirst().disabled", "QA F2: a recommendation that cannot be read")};
+    if (recommendFailed().getAttribute('role') !== 'alert' || [...recommendFailed().querySelectorAll('button')].map(button => button.textContent).join() !== '다시 시도' || !recommendFailed().textContent.includes('기획')) throw new Error('QA F2: the failed recommendation needs its roles and one retry');
+    ${capture("24b-new-task-recommend-failed")}
+    // Reconnected while the provider is still busy: checked again by itself (one more read), still failing.
+    let before = codexQueries();
+    await window.m5SmokeConnect('codex', false);
+    await window.m5SmokeConnect('codex', true);
+    await ${waitFor("codexQueries() > before && recommendFailed() && sendFirst().disabled", "QA F2: a changed connection checks again by itself")};
+    // The provider is back: the next reconnection recovers on its own (roles not saved, Send on).
+    window.m5SmokeModelFailures = {};
+    before = codexQueries();
+    await window.m5SmokeConnect('codex', false);
+    await window.m5SmokeConnect('codex', true);
+    await ${waitFor("codexQueries() > before && !recommendFailed() && !sendFirst().disabled && document.querySelector('.m5-new-chat-dialog .m5-team-unselected')", "QA F2: recovered after reconnecting, without saving roles")};
+    ${capture("24c-new-task-recommend-recovered")}
+    // Later the provider is busy again (the remembered list is old by then: the page clock moves
+    // on 7 hours, test only). Send fails the same way; once the provider is back, 'Try again' alone recovers.
+    const realNow = Date.now;
+    Date.now = () => realNow() + 7 * 60 * 60 * 1000;
+    try {
+      window.m5SmokeModelFailures = { codex: 'synthetic provider busy' };
+      sendFirst().click();
+      await ${waitFor("recommendFailed() && sendFirst().disabled", "QA F2: failing again on Send")};
+      window.m5SmokeModelFailures = {};
+      before = codexQueries();
+      [...recommendFailed().querySelectorAll('button')].find(button => button.textContent === '다시 시도').click();
+      await ${waitFor("codexQueries() > before && !recommendFailed() && !sendFirst().disabled", "QA F2: 'Try again' recovers")};
+    } finally { Date.now = realNow; }
+    window.m5SmokeBlankModelRoles = [];
     document.querySelector('.m5-new-chat-dialog header button').click();
     await ${waitFor("!document.querySelector('.m5-new-chat-dialog').open", "first-task window closed")};
     // (4) The switcher: other projects with when they were opened, adding one at the bottom.
