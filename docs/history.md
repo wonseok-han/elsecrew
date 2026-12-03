@@ -2,6 +2,15 @@
 
 최신 macOS visible combined 측정(2026-11-10, HEAD1ebf8383)은 유휴441.58MiB만400MiB 기준을 초과했다. 최대746.36MiB·잔류증분33.34MiB·입력29.7ms·main/renderer long-task35.653/55ms는 이번 단회에서 기준 이내다. 진단 FAIL이며 전체G6/10회 반복 통과는 아니다. 시험 앱/임시 프로젝트는 정리했다. 유휴 예산은 사용자 승인으로512MiB로 변경했으며 과거 FAIL은 보존한다. Windows 후보076e23a0 추가CI 승인·실제 재검증 및 최종 통합·출시 검증이 남는다.
 
+### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — CI 트리거 분리 설계와 로컬 변경안 (`orca/ade-ci-trigger`, 기준 main cfb92015, push 안 함)
+조정자 지시 작업. 오너가 중간 저장 push는 허용하되 push마다 전체 CI(체크 8개)가 돌면 안 된다고 했다. 설계 `docs/proposals/CI-TRIGGER-DESIGN.md`(제안, 현행 아님).
+
+- **현재 상태(읽기 전용)**: `ci.yml`은 `push: [main]` + `pull_request`(기본 types), concurrency 없음. PR 없는 브랜치 push는 이미 CI를 안 돌리고, 문제는 PR(초안 포함)의 push다. `main`·`feature/ade` 브랜치 보호 404 `Branch not protected`, rulesets `[]`(admin 권한으로 조회) — **GitHub가 강제하는 필수 검사는 없고 "8개 통과"는 관례**다. 체크 앱: Actions 15368, GitGuardian 46505.
+- **공식 문서로 확인한 함정**: 잡 수준 `if`로 건너뛴 잡은 "Success"로 보고돼 필수여도 병합을 막지 않는다. `workflow_dispatch` 실행의 체크는 PR에 안 보이고 필수 검사를 충족하지 않는다(조정자 초안의 "수동 실행으로 검증"은 병합 근거가 못 됨). 필수 검사는 워크플로마다 그 SHA의 최신 check suite만 본다. 취소 시 `always()` 잡은 계속 돌고 `!cancelled()` 잡은 건너뛴다(=Success).
+- **추천 안 2(로컬 커밋)**: 무거운 잡 3개에 "초안 PR 아님" 조건, 새 집계 잡 `CI gate`(`if: always()`, 초안이면 실패, needs 결과가 모두 정확히 success일 때만 통과, needs 키 목록 고정 확인), `pull_request` types에 `ready_for_review`·`converted_to_draft`, `push`에 `feature/ade`, `workflow_dispatch`(진단용), PR 번호 단위 concurrency 취소(push·수동은 run_id 그룹이라 취소 없음). 필수 검사는 `CI gate`+GitGuardian으로 바꾸고 개별 잡 이름은 필수로 두지 않는다. 안 1(절차+concurrency)·안 3(라벨 게이트, 같은 SHA 재실행 문제로 비추천)과 비교표·적용·롤백(ruleset 먼저 끄고 workflow 되돌림)·시험 T1~T11은 설계 문서.
+- **검증**: actionlint 1.7.7(+shellcheck 0.11.0) 모든 workflow 오류 0. `CI gate` 셸 6경우 모의 실행 기대대로. 실제 GitHub 이벤트·판정은 push 금지라 미확인.
+- **다음 할 일**: 오너 승인(안 채택, 초안에서 website 실행 여부, `main` strict 여부, ruleset 적용 시점) → 브랜치 push·초안 PR로 T1~T7 → 병합 → ruleset → 조정자 관례를 "`CI gate`+GitGuardian 통과"로 변경. PR #30과 진행 중 CI는 건드리지 않았다.
+
 ### 2026-12-01 · by Claude Opus 5.5 (claude-opus-5-5) — PR #28 Codex 4차 확인(시드 계획 파일 링크) 반영: 파일·폴더 생성 지점 전수 정리 (`orca/ade-read-latency-ledger`)
 4차 확인 `/private/tmp/elsecrew-pr28-r4.6bBlrT/REVIEW-pr28-r4.md`(대상 2e43af61). 측정 도구의 새 설계는 통과. 남은 차단: Rust 시드가 끝에 `seed.json`을 `std::fs::write`로 열어 생성 중 놓인 링크를 따라 외부 파일을 덮어썼다. 지시대로 두 파일의 생성·쓰기 지점을 모두 나열해 고쳤다(git 자식 프로세스 제외).
 
@@ -461,6 +470,7 @@ PR #18 머지(68503092) 뒤 WIP(afaaa370)를 그 위로 옮겨 이어 갔다. �
 - 위저드 6단계: 에이전트 선택 → 진단 → 설치 → 로그인 → 첫 프로젝트 → 졸업식
 - 주요 모듈: 기존 Tauri `src-tauri/src/`, 공용 Rust `crates/elsecrew-{core,protocol,sidecar}`, M5 셸 `electron/`과 작업대 `src/m5/`
 ## 핵심 결정·발견 (고정 — 재조사 방지)
+- **CI 필수 검사와 건너뛴 잡(2026-12-03 확인)**: `main`·`feature/ade`에 브랜치 보호·ruleset이 없어 GitHub가 강제하는 필수 검사가 없다("8개 통과"는 관례). GitHub는 잡 수준 `if`로 건너뛴 잡을 Success로 보고하고, `workflow_dispatch` 실행의 체크는 PR 필수 검사로 인정하지 않는다. 그래서 초안에서 잡을 건너뛰는 설계는 항상 `if: always()` 집계 잡 하나만 필수로 둬야 하며, 회색(skipped) 체크를 통과로 세지 않는다. 설계 `docs/proposals/CI-TRIGGER-DESIGN.md`(아직 제안).
 - **시험 안정성 함정(2026-11-27, ADE 안정화 B)**
   - flock은 열린 파일에 붙고, 같은 프로세스가 `pre_exec`(fork→exec)로 띄우는 자식은 exec 전까지 모든 열린 파일을 복사해 쥔다. 잠금 판단 직후 닫아도 자식 쪽 복사본이 잠금을 잠깐 유지한다. 그래서 복구 판단의 잠금(`lock_exclusive`)은 바쁘면 100ms 다시 묻고서야 "살아 있는 주인"으로 본다. 새 잠금 판단을 만들 때도 같은 방식을 쓴다. 실행 경로 전부를 posix_spawn으로 바꾸는 것은 범위가 커서 하지 않았다.
   - 세션 줄 읽기는 큰 줄 자리가 없으면 128KiB 경계에서 멈춘다(`provider_login_io`). 읽기 한 번이 경계를 넘으면 자리 검사를 건너뛴 채 줄이 끝날 수 있었다.

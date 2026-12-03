@@ -1,0 +1,228 @@
+# CI 트리거 분리 설계 (제안)
+
+> **제안 문서다. 현재 동작이 아니다.** 추천안(안 2)의 workflow 변경은 로컬 브랜치 `orca/ade-ci-trigger`에 커밋만 해 두었고 push·저장소 설정 변경·병합은 하지 않았다. 오너 승인 뒤 아래 "적용 절차"대로 적용한다.
+>
+> 작성 2026-12-03, 기준 `main` = cfb92015. 작성 Claude Opus 5.5 (claude-opus-5-5).
+
+## 0. 요약
+
+- **문제**: 오너는 중간 저장용 push를 허용하지만, push마다 전체 CI(Actions 7개 + GitGuardian 1개 = 체크 8개, macOS sidecar 4묶음 포함)가 돌면 안 된다.
+- **추천(안 2)**: 초안(draft) PR과 PR 없는 브랜치 push에서는 전체 CI를 돌리지 않는다. 검토 준비(`ready_for_review`), 초안 아닌 PR의 새 커밋, `main`·`feature/ade` 변화, 수동 실행(`workflow_dispatch`)에서만 돈다. 필수 검사는 **새 집계 잡 `CI gate` 하나 + `GitGuardian Security Checks`** 로 둔다. `CI gate`는 `if: always()`로 항상 돌고, 초안이면 일부러 실패하며, 무거운 잡이 모두 정확히 `success`일 때만 통과한다.
+- **이유**: GitHub는 잡 수준 `if`로 건너뛴 잡을 "Success"로 보고한다. 개별 잡 이름을 필수로 두고 초안에서 건너뛰면, 그 건너뜀이 필수 검사 통과로 계산돼 보호를 우회한다(§3).
+- **중복 실행**: PR마다 concurrency 그룹 하나, 새 이벤트가 오면 진행 중 실행 취소. `main`·`feature/ade` push와 수동 실행은 취소하지 않는다(§4).
+- **현재 저장소에는 GitHub가 강제하는 필수 검사가 없다**(§1.2). 지금의 "8개 통과"는 조정자가 지키는 관례다. 안 2를 적용하면 관례도 "`CI gate`가 초록인가"로 바꿔야 한다. "빨간 것이 없음"으로 세면 건너뛴(회색) 잡을 통과로 오인한다.
+
+## 1. 현재 상태 (읽기 전용 확인, 2026-12-03)
+
+### 1.1 workflow
+
+| 파일 | 트리거 | 잡 | concurrency | paths 필터 |
+| --- | --- | --- | --- | --- |
+| `ci.yml` (CI) | `push: [main]`, `pull_request`(기본 types = opened·synchronize·reopened, 모든 base) | `website`(ubuntu), `test`(macOS·Windows matrix), `sidecar`(macOS, storage-a·storage-b·chat·rest 4묶음, 45분 제한) | **없음** | 없음 |
+| `m5-package-diagnostic.yml` | `workflow_dispatch`, `push: [codex/m5-windows-diagnostic-20261102]` | `package` | 없음 | 없음 |
+| `m5-windows-fixture-followup.yml` | `push: [codex/m5-windows-fixture-followup-20261102]` | 1개 | 없음 | 없음 |
+| `m5-windows-native-diagnostic.yml` | `push: [codex/m5-windows-native-20261105, codex/m5-windows-supervisor-20261105]` | 1개 | 없음 | 없음 |
+| `m5-windows-save-recovery.yml` | `push: [codex/m5-windows-save-recovery-20261105]` | 1개 | 없음 | 없음 |
+| `release.yml` | `push: tags [v*]` | `package` matrix, `release`(environment `release`) | 없음 | 없음 |
+
+- 진단 workflow 넷과 release는 특정 브랜치·태그 push에서만 돌아 PR 흐름과 무관하다. 이번 설계는 `ci.yml`만 바꾼다.
+- **PR 없는 브랜치 push는 지금도 CI를 돌리지 않는다**(`push`는 `main`만). 문제는 PR이 열린 브랜치의 push다. 초안 PR도 `synchronize`로 전체 CI가 돈다.
+- concurrency가 없어 같은 PR에 커밋을 연달아 올리면 이전 실행이 끝까지 돈다. 예: PR #30(`orca/ade-models-connect-guide`)은 2026-12-03 02:46~05:04에 전체 CI 5회.
+- 지금 PR에 붙는 체크(PR #30 head `e45fa933`의 check-runs): `website`, `test (macos-latest)`, `test (windows-latest)`, `sidecar (macos, storage-a|storage-b|chat|rest)` (모두 앱 `github-actions`, id 15368), `GitGuardian Security Checks` (앱 `gitguardian`, id 46505). commit status(옛 방식)는 없다.
+
+### 1.2 브랜치 보호·ruleset
+
+조회 계정 권한: `admin: true`. 다음 결과는 권한 부족이 아니라 **설정이 없음**을 뜻한다.
+
+| 조회 | 결과 |
+| --- | --- |
+| `gh api repos/wonseok-han/elsecrew/branches/main/protection` | 404 `Branch not protected` |
+| `gh api repos/wonseok-han/elsecrew/branches/feature%2Fade/protection` | 404 `Branch not protected` |
+| `gh api repos/wonseok-han/elsecrew/rulesets` | `[]` |
+| `gh api repos/wonseok-han/elsecrew/rules/branches/main` | `[]` |
+| `gh api repos/wonseok-han/elsecrew/rules/branches/feature%2Fade` | `[]` |
+
+저장소는 public, `allow_auto_merge: false`. **GitHub가 강제하는 필수 검사·병합 차단은 현재 없다.** 실패한 CI가 있어도 기술적으로는 병합할 수 있다. 정상 merge gate는 "조정자·오너가 8개 통과를 보고 병합"이라는 관례로만 지켜진다.
+
+## 2. 안 비교
+
+### 2.1 세 가지 안
+
+- **안 1 — 절차 + concurrency만**: 트리거는 그대로 두고 concurrency(PR 단위 취소)만 넣는다. WIP는 PR을 열지 않은 브랜치에 push하고, 검증이 필요할 때 PR을 연다.
+- **안 2 — 초안 인식 + `CI gate` (추천)**: 무거운 잡에 `if: 초안 PR이 아님`, 항상 도는 `CI gate`가 초안이면 실패하고 아니면 모든 무거운 잡의 `success`를 요구한다. `pull_request` types에 `ready_for_review`·`converted_to_draft` 추가, `push`에 `feature/ade` 추가, `workflow_dispatch` 추가, PR 단위 concurrency. 필수 검사 = `CI gate` + GitGuardian.
+- **안 3 — 라벨 게이트**: 안 2에 더해 초안이 아니어도 라벨(예: `ci:full`)이 있을 때만 전체 CI. `pull_request` types에 `labeled`·`unlabeled` 추가. `CI gate`는 라벨이 없으면 실패.
+
+### 2.2 비교표
+
+| 항목 | 안 1 절차+concurrency | **안 2 초안 인식+CI gate** | 안 3 라벨 게이트 |
+| --- | --- | --- | --- |
+| PR 없는 브랜치 push | 안 돎 | 안 돎 | 안 돎 |
+| 초안 PR 생성·push | **전체 CI** | 무거운 잡 건너뜀, `CI gate`만(ubuntu 수 초) 실패 | 같음 |
+| 초안 아닌 PR push | 전체 CI(이전 실행 취소) | 전체 CI(이전 실행 취소) | 라벨 있을 때만 전체 CI, 없으면 `CI gate` 실패 |
+| 검토 준비 전환 | 실행 없음(기본 types에 없음) | 전체 CI | 라벨 있으면 전체 CI |
+| `main`·`feature/ade` push | `main`만 전체 | 둘 다 전체(취소 없음) | 둘 다 전체 |
+| `workflow_dispatch` | 없음 | 전체 CI(진단용, PR 필수 검사로 불인정) | 같음 |
+| 필수 체크 영향 | 지금 체크 8개 그대로 필수로 둘 수 있음 | 필수는 `CI gate`+GitGuardian 2개로 바뀜. 개별 잡 이름은 필수로 두지 않음 | 안 2와 같음 |
+| 건너뜀 우회 위험 | 없음(건너뛰는 잡 없음) | 없음(건너뛰는 잡은 필수가 아님, `CI gate`는 건너뛰지 않음) — 단 개별 잡을 필수로 잘못 지정하면 우회 | 안 2와 같음 + 다른 라벨 클릭이 같은 SHA에 새 실행(새 check suite)을 만들어 이전 통과를 덮음(§2.3) |
+| 사용성 | 초안 PR을 쓰면 여전히 전체 CI. "PR을 늦게 연다"는 규율에 의존 | 초안이면 안 돎, Ready면 돎 — GitHub 기본 흐름과 일치. 초안에서 빨간 X(`CI gate`) 하나가 보임 | 라벨 관리 부담, 라벨 권한(triage) 필요, 라벨 추가·제거마다 재실행 |
+| 적용 난이도 | 낮음(concurrency 4줄) | 중간(잡 3개 if, 집계 잡, 필수 검사 설정 변경) | 높음(라벨 이벤트의 같은 SHA 재실행 처리) |
+| 오너 요구 충족 | 부분(초안 PR이면 미충족) | 충족 | 충족(과함) |
+
+### 2.3 안 3을 고르지 않는 이유
+
+필수 검사는 **워크플로마다 그 커밋의 가장 최신 check suite만** 본다(공식 문서 [Troubleshooting required status checks](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks#check-runs-created-with-github_token-stay-expected): "required status checks only evaluate the latest check suite for each workflow"). `labeled`를 types에 넣으면 아무 라벨이나 붙일 때마다 같은 SHA에 새 실행이 생긴다. 그 실행이 전체 CI를 다시 돌거나(낭비), 건너뛰면 `CI gate`가 실패해 이미 통과한 SHA를 막는다. 초안/Ready 전환은 GitHub가 직접 주는 상태라 안 2로 충분하다.
+
+### 2.4 안 2의 변형(오너 선택)
+
+- `website`(ubuntu 44초)처럼 싼 잡은 초안에서도 돌려 빠른 피드백을 받을 수 있다. 그 잡에서 초안 조건만 빼면 되고 우회 위험은 없다(`CI gate`가 여전히 초안이면 실패). 기본 제출본은 "초안이면 전체 CI 없음"을 단순하게 지키려고 셋 모두 건너뛴다.
+
+## 3. 건너뛴 필수 체크 처리 (우회 방지)
+
+### 3.1 GitHub 규칙 (공식 문서)
+
+| 경우 | 결과 | 근거 |
+| --- | --- | --- |
+| 잡이 **잡 수준 `if`로 건너뜀** | 그 잡은 **"Success"로 보고**, 필수 검사여도 병합을 막지 않음 | [Control jobs with conditions](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-jobs-with-conditions): "A job that is skipped will report its status as "Success". It will not prevent a pull request from merging, even if it is a required check." / [Troubleshooting — Handling skipped but required checks](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks#handling-skipped-but-required-checks) |
+| 성공으로 치는 결론 | `success`, `skipped`, `neutral` | 같은 문서 [Required check needs to succeed against the latest commit SHA](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks#required-check-needs-to-succeed-against-the-latest-commit-sha), [Status checks](https://docs.github.com/en/pull-requests/reference/status-checks) |
+| 앞 잡 실패로 뒤 잡이 건너뜀 | 뒤 잡이 건너뛰어 병합을 막지 않을 수 있음 → `needs`와 `always()`를 쓰라 | 같은 표, [workflow syntax `jobs.<job_id>.needs`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idneeds) |
+| **워크플로 전체**가 paths·branches 필터나 `[skip ci]`/`skip-checks: true`로 안 돎 | 체크가 "Pending"으로 남아 **병합을 막음**(우회 아님) | 같은 표, [Skipping workflow runs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/skip-workflow-runs) |
+| `workflow_dispatch`로 돈 잡의 체크 | PR 체크 목록에 안 보이고 **필수 검사를 충족하지 않음**(인정 이벤트: push, pull_request, pull_request_review, pull_request_target, deployment, deployment_status) | [Troubleshooting — Checks from some workflow jobs are not evaluated](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks#checks-from-some-workflow-jobs-are-not-evaluated) |
+| 필수 검사가 보는 커밋 | PR의 **최신 head SHA**(테스트 병합 커밋에 상태가 있으면 그것). 이전 커밋의 체크는 인정 안 됨 | 같은 문서 latest commit SHA 절 |
+| 워크플로 취소 시 `if` | 서버가 실행 중 잡의 `if`를 다시 평가, `always()`면 취소하지 않고 계속 돎. 조건이 없으면 `success()`와 같음 | [Workflow cancellation reference](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-cancellation), [Expressions — always / cancelled](https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#always) |
+
+> 처음 초안의 "`workflow_dispatch` 명시 실행으로 전체 CI를 돌려 검증한다"는 PR 병합 근거로 쓸 수 없다. 수동 실행은 진단용으로만 둔다. PR의 검증은 `ready_for_review`나 초안 아닌 상태의 push로 받는다.
+
+### 3.2 안 2가 우회를 막는 방법
+
+1. **필수 검사 목록에 무거운 잡 이름(`website`, `test (…)`, `sidecar (…)`)을 넣지 않는다.** 이들은 초안에서 건너뛰어 "Success"가 되기 때문이다. 필수는 `CI gate`(앱 GitHub Actions, id 15368)와 `GitGuardian Security Checks`(앱 GitGuardian, id 46505)만.
+2. **`CI gate`는 절대 건너뛰지 않는다.** `if: ${{ always() }}`. `!cancelled()`를 쓰면 취소된 실행에서 이 잡의 조건이 거짓이 돼 건너뛰고, 건너뜀은 "Success"라 취소로 보호를 우회할 수 있다. `always()`는 취소 중에도 돌아(위 cancellation 문서) `needs` 결과 `cancelled`를 보고 실패한다. 이 잡은 checkout 없이 짧은 셸만 돌아 문서가 경고한 `always()`의 멈춤 위험이 없다.
+3. **`CI gate`는 `needs`의 각 결과가 정확히 `success`인지 본다**(`skipped`·`cancelled`·`failure`는 모두 실패). `needs` 키 목록이 `["sidecar","test","website"]`가 아니면 실패해, 누가 `needs`에서 잡을 빼는 실수를 잡는다.
+4. **초안 PR이면 `CI gate`가 실패한다.** 초안에서 성공으로 두면, Ready 전환 직후 새 실행이 아직 만들어지기 전이나 실행이 만들어지지 않는 장애 때 "최신 suite = 초안 때의 통과"가 남아 전체 CI 없이 병합할 수 있다. 실패로 두면 그 틈이 없다. 초안은 어차피 병합할 수 없어 빨간 X는 표시상의 비용이다.
+5. **워크플로 수준 paths 필터를 넣지 않는다.** 넣으면 필수 체크가 Pending으로 남는다(막힘 방향이지만 사용성 문제).
+6. **ruleset의 우회 허용자(bypass actors)를 비워 둔다.** 관리자도 필수 검사를 건너뛰지 못하게 한다. GitGuardian은 외부 앱이라 Actions 트리거 변경과 무관하게 그대로 돈다(관측: PR #30에 붙음. 초안 PR에서 도는지는 시험 계획 T2에서 확인).
+
+### 3.3 최종 SHA 검증
+
+- 필수 검사는 최신 head SHA만 인정하므로, 새 커밋을 올리면 이전 통과는 자동으로 무효다. 안 2에서 초안 아닌 PR의 새 커밋은 항상 전체 CI를 다시 돈다.
+- `pull_request` 실행은 테스트 병합 커밋(`refs/pull/N/merge`)을 검사하지만 결과는 head SHA에 붙는다. base가 그 뒤 움직이면 통과가 낡을 수 있다. 두 가지로 막는다.
+  - `main`·`feature/ade` push마다 병합 결과 SHA에 전체 CI가 다시 돈다(취소 없음). 병합 뒤 깨짐을 바로 본다.
+  - 선택: ruleset의 "Require branches to be up to date"(strict). 문서상 기본값이지만 base가 움직일 때마다 브랜치 갱신과 전체 CI 재실행이 필요하다([Available rules for rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-status-checks-to-pass-before-merging)). **제안: `main`은 strict(병합 드묾), `feature/ade`는 loose + 병합 뒤 push 실행으로 확인.** 오너 결정 사항.
+
+## 4. 중복 동시 실행 (concurrency)
+
+### 4.1 정책
+
+```yaml
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+```
+
+| 실행 종류 | 그룹 | 취소 |
+| --- | --- | --- |
+| `pull_request` | `CI-pr-<번호>` | 같은 PR의 새 이벤트(새 커밋, 초안 전환, Ready 전환, reopen)가 진행 중 실행을 취소 |
+| `push`(main·feature/ade) | `CI-run-<run_id>`(실행마다 고유) | 취소 없음. 병합된 SHA마다 전체 결과가 남음 |
+| `workflow_dispatch` | `CI-run-<run_id>` | 취소 없음 |
+
+- 그룹 이름에 `github.workflow`를 넣어 다른 workflow와 섞이지 않게 했다([Control workflow concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency): "concurrency group names must be unique across workflows").
+- `cancel-in-progress`가 없어도 같은 그룹에는 대기(pending) 실행이 하나만 남고 이전 대기는 취소된다(같은 문서, `queue: single` 기본값). PR 그룹은 취소를 켜서 대기도 생기지 않는다. push는 그룹이 실행마다 달라 대기·취소가 없다.
+- `converted_to_draft`를 types에 넣은 이유: 실행할 일은 없지만, 그 이벤트가 같은 PR 그룹에 들어와 진행 중인 전체 CI를 취소한다(초안으로 되돌리면 비싼 실행을 멈춤). 그 실행의 `CI gate`는 초안이라 실패한다.
+
+### 4.2 취소된 실행과 필수 체크 상태
+
+| 상황 | 취소된(이전) 실행의 체크 | 필수 검사 판정 |
+| --- | --- | --- |
+| 새 커밋 push(새 SHA) | 이전 SHA의 무거운 잡 `cancelled`, `CI gate`는 `always()`로 돌아 **failure** | 필수 검사는 최신 SHA만 보므로 이전 SHA 결과는 무관. 새 SHA의 `CI gate`가 끝날 때까지 병합 불가(Pending) |
+| 같은 SHA에서 초안 전환 | 진행 중 전체 실행 취소, 새 실행의 `CI gate` failure(초안) | 초안은 병합 불가. 다시 Ready면 같은 SHA에 새 전체 실행(최신 suite)이 판정 |
+| 같은 SHA에서 Ready 전환(초안 때 실행 진행 중) | 초안 실행(짧음) 취소 또는 이미 끝남 | Ready 실행이 최신 suite. 그 `CI gate`가 판정 |
+| 사람이 최신 실행을 수동 취소 | 무거운 잡 `cancelled`, `CI gate` failure | 병합 불가. "Re-run all jobs"나 새 push로 다시 받아야 함. **취소가 통과로 바뀌는 길은 없음**(`CI gate`가 건너뛰지 않으므로) |
+| 같은 SHA에 push 실행과 PR 실행이 함께 있음(예: `feature/ade`→`main` PR이 열린 채 `feature/ade` 병합) | 서로 다른 그룹이라 취소 없음, 둘 다 전체 CI | 최신 suite 하나가 판정(추정: 더 늦게 만든 실행). 하나만 흔들려 실패하면 그 실행을 다시 돌림. **중복을 피하려면 `feature/ade`→`main` PR은 출시 병합 직전까지 초안으로 둔다**(초안 PR 실행은 수 초) |
+
+- 취소된 실행은 Actions 화면과 PR 체크 목록에 `cancelled`/failure로 남는다. 실패 알림 메일이 가는지는 시험 T5에서 확인한다(미확인).
+- 수동 실행(`workflow_dispatch`)이 같은 SHA의 PR 판정을 덮는지: 문서는 그 체크가 PR에서 "평가되지 않는다"고만 한다. 덮지 않을 것으로 보이나 미확인이며 T9에서 확인한다. 덮더라도 결과는 "Expected"로 막히는 방향(우회 아님)이다.
+
+## 5. 추천안 변경 내용 (로컬 커밋)
+
+`.github/workflows/ci.yml` 한 파일:
+
+1. `on.push.branches`: `[main]` → `[main, feature/ade]`
+2. `on.pull_request.types`: `[opened, synchronize, reopened, ready_for_review, converted_to_draft]`
+3. `on.workflow_dispatch` 추가(기본 브랜치에 들어간 뒤부터 버튼이 생김 — [Manually running a workflow](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow))
+4. 워크플로 수준 `concurrency`(§4.1)
+5. `website`·`test`·`sidecar`에 `if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}`
+6. 새 잡 `gate`(이름 `CI gate`, `needs: [website, test, sidecar]`, `if: always()`, ubuntu, 5분 제한)
+
+기존 잡의 단계·matrix·체크 이름은 바꾸지 않았다. 로컬 검사:
+
+- `actionlint 1.7.7`(shellcheck 0.11.0 연동): 바꾼 `ci.yml`과 저장소의 모든 workflow 오류 0. 바꾸기 전 `ci.yml`도 0.
+- `CI gate` 셸을 뽑아 6경우 모의 실행: PR Ready·모두 성공 → 0, 초안 → 1, Ready인데 한 잡 skipped → 1, cancelled+failure → 1, push 모두 성공(draft 값 없음) → 0, needs 하나 빠짐 → 1.
+- 실제 GitHub 동작(이벤트·concurrency·필수 검사 판정)은 push 금지라 확인하지 않았다. §8 시험 계획으로 확인한다.
+
+## 6. 적용 절차 (오너 승인 뒤)
+
+1. **승인 범위 확인**: 이 설계, 브랜치 push, 시험용 PR 생성, 시험 중 그 PR의 실행 취소·일부러 실패 커밋, ruleset 생성. PR #30과 다른 작업 공간의 실행은 건드리지 않는다.
+2. **브랜치 push → 초안 PR**(`orca/ade-ci-trigger` → `feature/ade`). `pull_request` 실행은 PR 병합 ref의 workflow를 쓰므로 이 PR 자체가 새 트리거의 시험대가 된다. §8의 T1~T7을 이 PR에서 수행한다.
+3. **Ready → 전체 CI 통과 → `feature/ade` 병합.** 병합 push가 새 workflow로 `feature/ade`에서 전체 CI를 도는지 확인(T8).
+4. **`feature/ade` → `main`** 평소 절차. `main` push 실행 확인. 이제 `workflow_dispatch` 버튼이 생긴다(T9).
+5. **ruleset 생성**(오너가 실행 또는 승인). `CI gate`를 내는 workflow가 base에 들어간 뒤에 한다. 먼저 필수로 지정하면 아직 그 잡이 없는 실행에서 "Expected"로 막힌다. 예시(실행하지 않음):
+
+   ```bash
+   gh api -X POST repos/wonseok-han/elsecrew/rulesets --input - <<'JSON'
+   {
+     "name": "CI gate required",
+     "target": "branch",
+     "enforcement": "active",
+     "bypass_actors": [],
+     "conditions": { "ref_name": { "include": ["refs/heads/main", "refs/heads/feature/ade"], "exclude": [] } },
+     "rules": [
+       { "type": "required_status_checks",
+         "parameters": {
+           "strict_required_status_checks_policy": false,
+           "required_status_checks": [
+             { "context": "CI gate", "integration_id": 15368 },
+             { "context": "GitGuardian Security Checks", "integration_id": 46505 }
+           ] } }
+     ]
+   }
+   JSON
+   ```
+
+   - `main`에 strict를 쓰려면 `main`용 ruleset을 따로 만들어 `strict_required_status_checks_policy: true`로 둔다(§3.3).
+   - 처음에는 `"enforcement": "evaluate"`로 넣어 판정만 보고(막지 않음) T10을 확인한 뒤 `active`로 바꾸는 것도 방법이다. 단 evaluate 모드는 GitHub 요금제에 따라 쓸 수 없을 수 있다(미확인).
+   - required status checks 규칙은 PR 없이 `main`·`feature/ade`에 직접 push하는 것도 막을 수 있다(체크가 없는 새 커밋). 지금은 모두 PR 병합이라 영향 없을 것으로 보이나 T10에서 확인한다.
+6. **관례 갱신**: 조정자·검토자의 "CI 8개 통과" 확인을 "`CI gate` + GitGuardian 통과(필요하면 `CI gate` 로그의 잡별 결과)"로 바꾼다. `docs/history.md` 핵심 결정·발견과 `docs/architecture.md`(채택 시)에 반영하고, 이 문서는 반영 위치를 남긴다.
+
+## 7. 롤백 절차
+
+순서가 중요하다. **필수 검사를 먼저 풀고 workflow를 되돌린다.** 반대로 하면 `CI gate`를 더 이상 만들지 않는데 필수로 남아 모든 PR이 "Expected"로 막힌다.
+
+1. ruleset을 끄기: `gh api -X PUT repos/wonseok-han/elsecrew/rulesets/<id> -f enforcement=disabled`(삭제보다 되돌리기 쉬움). 적용 전이면 생략.
+2. workflow 되돌리기: 변경 커밋을 `git revert`한 PR을 `feature/ade`→`main`으로. 되돌린 뒤 PR은 다시 체크 8개를 받는다.
+3. 관례를 "8개 통과"로 되돌리고 history에 기록.
+4. 부분 롤백: concurrency만 문제면 그 블록만 지운다(필수 검사 영향 없음). `CI gate`가 잘못 실패하면 1번만 하고(병합은 관례로) 원인을 고친다.
+
+## 8. 시험 계획
+
+시험용 PR = 이 변경의 PR(§6-2). 확인 도구: `gh pr checks <n>`, `gh run list --branch <b> --json event,status,conclusion,headSha`, `gh pr view <n> --json isDraft,mergeStateStatus,statusCheckRollup`, `gh api repos/.../commits/<sha>/check-suites`.
+
+| # | 이벤트 | 기대 | 확인 |
+| --- | --- | --- | --- |
+| T1 | PR 없는 새 브랜치에 push | CI 실행 없음 | `gh run list --branch` 비어 있음 |
+| T2 | 초안 PR 열기(`opened`, draft) | `website`·`test`·`sidecar` skipped, `CI gate` failure(초안 문구), GitGuardian 실행 | `gh pr checks`, gate 로그 |
+| T3 | 초안 PR에 push 2회 연속(`synchronize`) | 앞 실행이 `cancelled`(PR 그룹), 뒤 실행은 T2와 같음, macOS 러너 사용 0 | 실행 목록·잡 시간 |
+| T4 | Ready 전환(`ready_for_review`) | 같은 SHA에 전체 CI, 끝나면 `CI gate` success | 체크 9개(7+gate+GitGuardian) |
+| T5 | 전체 CI 도중 새 커밋 push | 이전 실행 `cancelled`, 그 `CI gate` failure(이전 SHA), 새 SHA 전체 CI. 실패 알림 메일 여부 기록 | 실행 목록, 메일 |
+| T6 | 전체 CI 도중 초안 전환(`converted_to_draft`) → 다시 Ready | 진행 중 실행 취소, 초안 실행 `CI gate` failure, Ready 후 같은 SHA 전체 CI 재실행 → success | `check-suites`에서 같은 SHA의 suite 여러 개, PR 판정은 최신 |
+| T7 | 일부러 실패 커밋(예: website lint 실패) → 되돌림 커밋 | `website` failure → `CI gate` failure(`website=failure`). 되돌림 뒤 success | gate 로그 |
+| T7b | Ready 상태 최신 실행을 수동 취소(`gh run cancel`, 시험 PR만) | 무거운 잡 `cancelled`, `CI gate`가 취소되지 않고 돌아 failure. skipped 아님 | 잡 결론 |
+| T8 | `feature/ade` 병합(push) | `feature/ade`에서 push 실행 전체 CI, 취소 없음, `CI gate` success | `gh run list --branch feature/ade --event push` |
+| T9 | `main` 반영 뒤 `gh workflow run CI --ref <브랜치>` | 전체 CI. 열린 PR의 체크 목록에 안 보임, 그 PR의 판정(mergeStateStatus) 불변 | `gh pr checks`, `mergeStateStatus` |
+| T10 | ruleset 적용 뒤 시험 PR | 초안: 병합 불가. Ready·전체 통과 전: `BLOCKED`. `CI gate` success + GitGuardian success: `CLEAN`. 개별 잡이 skipped여도 `CI gate`가 실패면 `BLOCKED` | `mergeStateStatus`, 병합 버튼 |
+| T11 | 회귀: release·진단 workflow | 트리거 불변(파일 변경 없음) | diff |
+
+T7·T7b·T10은 일부러 실패·취소를 만드는 시험이라 승인 범위에 포함해야 한다.
+
+## 9. 남은 확인·결정
+
+- 오너 결정: 안 2 채택 여부, 초안에서 `website`도 돌릴지(§2.4), `main` strict 여부(§3.3), ruleset 적용 시점.
+- 미확인(시험으로 확인): 같은 SHA에 push 실행과 PR 실행이 있을 때 어느 suite가 판정되는지, 수동 실행이 PR 판정에 끼치는 영향, 취소된 실행의 알림, GitGuardian이 초안 PR에서도 도는지, required status checks 규칙이 PR 병합 외 push에 주는 영향.

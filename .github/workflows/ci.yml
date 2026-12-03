@@ -1,13 +1,32 @@
 name: CI
 
+# 트리거 분리(docs/proposals/CI-TRIGGER-DESIGN.md 안 2). 중간 저장 push가 전체 CI를 돌리지 않게 한다.
+# - PR 없는 브랜치 push: 이 workflow가 돌지 않는다(push는 main·feature/ade만).
+# - 초안(draft) PR: 무거운 잡은 건너뛰고 `CI gate`만 돌아 일부러 실패한다.
+# - 검토 준비(ready_for_review)·초안 아닌 PR의 새 커밋·main/feature/ade 변화: 전체 CI.
+# - workflow_dispatch: 진단용 전체 실행. PR의 필수 검사로는 인정되지 않는다(GitHub 규칙).
+# 필수 검사는 `CI gate`(+GitGuardian) 하나로 둔다. 잡 수준 if로 건너뛴 잡은 GitHub가
+# "성공"으로 보고하므로 개별 잡 이름을 필수로 두면 초안 단계의 건너뜀이 보호를 우회한다.
 on:
   push:
-    branches: [main]
+    branches: [main, feature/ade]
   pull_request:
+    # 기본값(opened·synchronize·reopened)에 더해, 검토 준비 전환에서 전체 CI를 돌리고
+    # 초안 전환에서 진행 중인 전체 실행을 아래 concurrency로 취소한다.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  workflow_dispatch:
+
+# PR마다 한 묶음: 새 커밋·초안 전환·검토 준비가 오면 같은 PR의 진행 중 실행을 취소한다.
+# push·수동 실행은 실행마다 다른 그룹(run_id)이라 서로 취소하지 않는다. 병합된 SHA마다
+# 전체 결과가 남는다.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # 소개 웹사이트는 데스크톱 앱과 배포 단위가 달라 별도로 검증한다.
   website:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -34,6 +53,7 @@ jobs:
 
   # 프론트 빌드 + Rust 테스트 (macOS / Windows 동시)
   test:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:
@@ -95,6 +115,7 @@ jobs:
   # macOS만: 상당수 시험이 macOS 전용(cfg)이고 Windows 실제 실행은 꺼져 있다.
   sidecar:
     name: sidecar (macos, ${{ matrix.shard.name }})
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:
@@ -158,3 +179,42 @@ jobs:
           node scripts/m5-multiproject-ui-run.mjs --build
           node_modules/.bin/electron scripts/m5-project-ui-smoke.cjs
           ELSECREW_SMOKE_APPLY=1 ELSECREW_SMOKE_RELOAD=1 node_modules/.bin/electron scripts/m5-project-ui-smoke.cjs
+
+  # 필수 검사로 지정할 유일한 Actions 잡. 무거운 잡이 모두 정확히 success일 때만 통과한다.
+  # - `always()`: 앞 잡이 실패·건너뜀·취소여도 반드시 돌아 실패로 보고한다. `!cancelled()`를
+  #   쓰면 취소된 실행에서 이 잡이 건너뛰어져 "성공"으로 보고되므로 쓰지 않는다. 짧은 셸만
+  #   돌고 checkout이 없어 always()의 멈춤 위험이 없다.
+  # - 초안 PR이면 실패한다. 초안에서 성공으로 두면 검토 준비 직후 새 실행이 잡히기 전이나
+  #   실행이 만들어지지 않을 때 전체 CI 없이 병합할 수 있는 틈이 생긴다.
+  # - needs 목록이 바뀌면(잡을 빼면) 실패한다. 새 무거운 잡을 추가하면 needs와 아래
+  #   expected를 함께 고친다.
+  gate:
+    name: CI gate
+    needs: [website, test, sidecar]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 전체 검사 결과 확인
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$IS_DRAFT" = "true" ]; then
+            echo "::error title=초안 PR::초안(draft) PR이라 전체 CI를 돌리지 않았습니다. 검증이 필요하면 PR을 'Ready for review'로 바꾸세요."
+            exit 1
+          fi
+          expected='["sidecar","test","website"]'
+          actual="$(jq -c 'keys' <<<"$NEEDS_JSON")"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error title=needs 불일치::CI gate가 기다리는 잡 목록이 바뀌었습니다: $actual (기대 $expected)"
+            exit 1
+          fi
+          not_success="$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"' <<<"$NEEDS_JSON")"
+          if [ -n "$not_success" ]; then
+            echo "::error title=전체 CI 미통과::성공하지 않은 잡: $(echo "$not_success" | tr '\n' ' ')"
+            exit 1
+          fi
+          echo "전체 CI 통과: $(jq -c 'map_values(.result)' <<<"$NEEDS_JSON")"
