@@ -6,14 +6,19 @@
 
 - 한 일: 아래 조사(같은 날 엔트리)를 바탕으로 오너 승인 범위를 구현했다.
   - 역할 화면(`role-settings.tsx`): 공급자 연결 상태를 먼저 읽는다. 공용 hook `use-provider-connections.ts`를 쓰고, `first-run.tsx`도 이 hook으로 바꿨다. 모델 칸 아래에 상태 하나만 보여 준다(`.m5-role-models[data-state]`: 연결 확인 중·미연결·불러오는 중·실패·빈 목록·정상). 미연결이면 공급자 이름이 든 안내와 '연결하기' 버튼(설정 › 에이전트 설치·연결, 해당 공급자로 이동)을 보여 준다. 이때 목록 요청은 보내지 않고 새로고침·추천 버튼도 끈다. 실패하면 원인(자세히 보기)과 '다시 시도'를 보여 주며, 이미 보이던 목록은 그대로 쓸 수 있다. 추천 채우기는 연결된 공급자만 묻는다. 저장하지 않은 편집이 있으면 '연결하기'도 닫기와 같은 확인을 거친다.
-  - 새 작업 창(`workbench.tsx`): 시작을 막는 원인을 순수 함수 `model-availability.ts` `newTaskStartCheck`로 가린다. 총괄이나 모델 없는 역할의 공급자가 미연결이면 막는 안내(role=alert)와 '연결하기', 그리고 비활성 보내기를 보여 준다. 팀원만 미연결이면 막지 않고, 팀 칩에 '연결 안 됨'을 붙이고 팀 머리줄에 '연결하기'(작은 버튼)를 둔다. 연결된 공급자의 모델 미선택만 남으면 기존 안내를 쓴다. 미연결 공급자의 목록은 요청하지 않는다.
+  - 새 작업 창(`workbench.tsx`): 시작을 막는 원인을 순수 함수 `model-availability.ts` `newTaskStartCheck`로 가린다.
+    - 모델 없는 역할의 공급자가 미연결이면 막는다. 모델을 고를 목록이 없고, 작업은 모든 역할에 모델이 있어야 하기 때문이다. 이때 안내(role=alert)와 '연결하기'를 보여 주고 보내기를 끈다.
+    - 총괄의 공급자만 미연결(모델은 있음)이면 막지 않는다. "작업을 만들어도 총괄과 팀이 일을 시작하지 못해요"라는 안내와 '연결하기'만 보여 준다. 작업과 작업 공간은 만들 수 있고, 편집·합치기도 할 수 있다.
+    - 팀원만 미연결이면 팀 칩에 '연결 안 됨'을 붙이고, 팀 머리줄에 작은 '연결하기'를 둔다.
+    - 연결된 공급자의 모델 미선택만 남으면 기존 안내를 쓴다. 미연결 공급자의 목록은 요청하지 않는다.
   - `withRecommendedModels`: 목록을 읽지 않은 공급자의 역할은 저장된 모델을 유지한다(`hasUsableModel`과 같은 신뢰 기준).
-- 결정: sidecar 연결 관문(`require_provider_connection`)과 연결 승인 흐름은 그대로 두었다. 오류 문자열에서 `providerDisconnected` code를 되살리지 않고, 화면이 연결 상태를 먼저 읽는다. 요청이 거부되면 연결 상태를 다시 읽는다. 막지 않는 팀원 미연결 안내를 배너로 두면 첫 작업 창의 확인 체크가 화면 밖으로 밀려서, 칩 표시와 작은 버튼으로 바꿨다.
+- 결정: sidecar 연결 관문(`require_provider_connection`)과 연결 승인 흐름은 그대로 두었다. 오류 문자열에서 `providerDisconnected` code를 되살리지 않고, 화면이 연결 상태를 먼저 읽는다. 요청이 거부되면 연결 상태를 다시 읽는다. 막지 않는 팀원 미연결 안내를 배너로 두면 첫 작업 창의 확인 체크가 화면 밖으로 밀려서, 칩 표시와 작은 버튼으로 바꿨다. 처음에는 총괄 공급자 미연결도 막았는데, CI 네이티브 smoke(`scripts/m5-project-ui-smoke.cjs`)가 공급자 없이 작업을 만들고 편집기·합치기 흐름을 확인하는 데서 실패했다. 이 흐름은 제품 기능이므로 막지 않는 쪽으로 바꿨다(d74ac16b 이후 커밋).
 - 시험:
   - smoke 가짜 bridge(`m5-renderer-smoke-preload.cjs`)가 미연결 공급자의 목록 요청을 실제 sidecar 문구로 거부하게 했다. `m5SmokeConnect`와 `m5SmokeModelFailure`를 추가했다.
   - `m5-renderer-smoke-runner.cjs`에 단계를 추가했다: 역할 화면 미연결(요청 0건·연결하기·비활성), 연결 후 정상 목록과 저장값 보존, 실패와 다시 시도, Claude 팀원 미연결 → 연결하기 → 설정 이동, 새 작업 창의 막는 미연결 안내, 첫 작업 창에서 팀원만 미연결일 때 막지 않는 안내. 단위 시험 `tests/m5-model-availability.test.mts`도 추가했다.
   - 수정 전 실패 확인: cfb92015 화면 빌드에서 네 변형이 각각 해당 단계에서 실패했다(미연결 역할, 실패 상태, 새 작업 미연결, 팀원 미연결). 증거는 worktree `models-report/before-fix/`에 있다(커밋하지 않음).
-  - 수정 후: `pnpm build`, `npm test` 1078/1078, `tests/m5-renderer-mount-smoke.mts` dark·light 통과. 상태별 스크린샷은 `models-report/after-fix-{dark,light,states}/`에 있다.
+  - 수정 후: `pnpm build`, `npm test` 1079/1079, `tests/m5-renderer-mount-smoke.mts` dark·light 통과. 로컬에서 CI 네이티브 smoke 3종(`m5-multiproject-ui-run.mjs --build`, `m5-project-ui-smoke.cjs` 기본, `ELSECREW_SMOKE_APPLY=1 ELSECREW_SMOKE_RELOAD=1`)도 통과했다(실제 sidecar, 격리 데이터, 공급자 없음).
+  - 함정: scratchpad 캡처 러너를 필수 환경 변수 없이 실행해 오너 화면에 Electron main 오류 대화상자가 떴다(제 실행 실수, 제품 결함 아님). 해당 PGID만 종료했다. 이후 캡처 러너는 실행 전에 환경 변수를 검사하고, 오류를 대화상자 없이 로그로 남긴 뒤 종료한다. 상태별 스크린샷은 `models-report/after-fix-{dark,light,states}/`에 있다.
 - 남은 일: PR CI 확인, PM 배정 독립 검증. 실제 계정 연결 상태에서의 확인은 하지 않았다(금지 범위).
 
 ### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — 역할별 모델 목록 미표시 조사(읽기 전용, `orca/ade-models-investigate`, 기준 main cfb92015)

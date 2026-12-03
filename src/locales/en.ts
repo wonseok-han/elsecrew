@@ -975,6 +975,7 @@ export const en: Record<MessageKey, string> = {
   "m5.newTask.changeTeam": "Change",
   "m5.newTask.notConnected": "To start a task, connect {names} first. Roles that use it: {roles}",
   "m5.newTask.notConnectedMembers": "Not connected to {names}, so these roles can't take work yet: {roles}",
+  "m5.newTask.coordinatorNotConnected": "Not connected to {names}: the task can be made, but the coordinator and team can't start work. Roles that use it: {roles}",
   "m5.newTask.connect": "Connect",
   "m5.newTask.costNote": "Sending may use your connected subscription.",
   "m5.preferences.theme": "Brightness",

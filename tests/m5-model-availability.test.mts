@@ -39,7 +39,7 @@ const usable = (role: { modelSelector: string }) => Boolean(role.modelSelector);
 
 test("a new task names the real reason it cannot start: an agent that is not connected", () => {
   const check = newTaskStartCheck(team, { codex: false, "claude-code": true }, usable, false);
-  assert.deepEqual(check.notConnected, { runtimes: ["codex"], roleIds: ["coordinator", "planning"], blocking: true });
+  assert.deepEqual(check.notConnected, { runtimes: ["codex"], roleIds: ["coordinator", "planning"], blocking: true, coordinator: true });
   // The role without a model is the connection's problem, not a model to pick by hand.
   assert.equal(check.modelMissing, null);
   assert.equal(check.blocked, true);
@@ -47,8 +47,15 @@ test("a new task names the real reason it cannot start: an agent that is not con
 
 test("a member whose agent is not connected is named without blocking the coordinator", () => {
   const check = newTaskStartCheck(team, { codex: true, "claude-code": false }, usable, false);
-  assert.deepEqual(check.notConnected, { runtimes: ["claude-code"], roleIds: ["coding"], blocking: false });
+  assert.deepEqual(check.notConnected, { runtimes: ["claude-code"], roleIds: ["coding"], blocking: false, coordinator: false });
   assert.deepEqual(check.modelMissing, { roleIds: ["planning"], blocking: false });
+  assert.equal(check.blocked, false);
+});
+
+test("the coordinator's agent alone is named prominently but a task with every model can still be made", () => {
+  const ready = team.map(role => ({ ...role, modelSelector: role.modelSelector || "gpt" }));
+  const check = newTaskStartCheck(ready, { codex: false, "claude-code": true }, usable, false);
+  assert.deepEqual(check.notConnected, { runtimes: ["codex"], roleIds: ["coordinator", "planning"], blocking: false, coordinator: true });
   assert.equal(check.blocked, false);
 });
 

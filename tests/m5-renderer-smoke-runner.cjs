@@ -861,18 +861,20 @@ app.whenReady().then(async () => {
     document.querySelector('.m5-new-chat-button').click();
     await ${waitFor("document.querySelector('.m5-new-chat-dialog').open", "new chat draft dialog")};
     ${capture("15-new-task-dialog")}
-    // The coordinator's agent is not connected: the task cannot start, and the
-    // window says so with a way to connect (not "pick a model", which cannot help).
+    // The coordinator's agent is not connected: the window says the team cannot
+    // start work, with a way to connect (not "pick a model", which cannot help).
+    // Every role has a model, so the task and its workspace can still be made.
     const startSubmit = document.querySelector('.m5-new-chat-dialog [type=submit]');
     if (startSubmit.disabled) throw new Error('new task blocked while every agent is connected');
     const startConnect = () => document.querySelector('.m5-new-chat-dialog .m5-new-task-connect');
     await window.m5SmokeConnect('codex', false);
-    await ${waitFor("startConnect()?.textContent.includes('Codex') && startSubmit.disabled", "new task names the agent to connect")};
+    await ${waitFor("startConnect()?.textContent.includes('Codex') && startConnect().textContent.includes('총괄')", "new task names the agent to connect")};
+    if (startSubmit.disabled) throw new Error('a task whose roles all have models was blocked by the connection alone');
     if (startConnect().getAttribute('role') !== 'alert' || [...startConnect().querySelectorAll('button')].map(button => button.textContent).join() !== '연결하기') throw new Error('new task connection notice has no single connect action');
     if (document.querySelector('.m5-new-chat-dialog .m5-team-unselected')) throw new Error('new task blames a model while the agent is not connected');
     ${capture("15b-new-task-not-connected")}
     await window.m5SmokeConnect('codex', true);
-    await ${waitFor("!startConnect() && !startSubmit.disabled", "new task ready once connected")};
+    await ${waitFor("!startConnect()", "new task notice gone once connected")};
     [...document.querySelectorAll('.m5-new-chat-dialog button')].find(button => button.getAttribute('aria-label') === '이 프로젝트의 팀 역할 바꾸기').click();
     await ${waitFor("document.querySelector('.m5-settings-dialog')?.open && !document.querySelector('.m5-new-chat-dialog').open", "draft to project settings without overlapping modals")};
     [...document.querySelectorAll('.m5-settings button')].find(button => button.textContent === '작성 중인 새 작업으로 돌아가기').click();

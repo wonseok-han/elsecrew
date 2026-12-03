@@ -31,8 +31,13 @@ export function modelListState(input: { connected: boolean | null; loading: bool
 
 type StartRole = { roleId: string; runtime: Runtime; modelSelector: string };
 export type NewTaskStartCheck = {
-  /** Agents the team uses that are not connected. Blocking when the coordinator or a role without a model needs one. */
-  notConnected: { runtimes: Runtime[]; roleIds: string[]; blocking: boolean } | null;
+  /**
+   * Agents the team uses that are not connected. Blocking when a role without a
+   * model needs one (no list to pick from, and a task needs every model). The
+   * coordinator's agent alone does not block: the task and its workspace can be
+   * made, but no one starts work until it is connected.
+   */
+  notConnected: { runtimes: Runtime[]; roleIds: string[]; blocking: boolean; coordinator: boolean } | null;
   /** Roles on connected agents without a usable model. Blocking once no recommendation could be found. */
   modelMissing: { roleIds: string[]; blocking: boolean } | null;
   blocked: boolean;
@@ -42,7 +47,8 @@ export function newTaskStartCheck<R extends StartRole>(roles: readonly R[], conn
   const notConnected = off.length ? {
     runtimes: [...new Set(off.map(role => role.runtime))],
     roleIds: off.map(role => role.roleId),
-    blocking: off.some(role => role.roleId === "coordinator" || !usable(role)),
+    blocking: off.some(role => !usable(role)),
+    coordinator: off.some(role => role.roleId === "coordinator"),
   } : null;
   const missing = roles.filter(role => connectedOf(connections, role.runtime) !== false && !usable(role));
   const modelMissing = missing.length ? { roleIds: missing.map(role => role.roleId), blocking: recommendationMissing } : null;

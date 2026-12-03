@@ -974,6 +974,7 @@ export const ko = {
   "m5.newTask.changeTeam": "바꾸기",
   "m5.newTask.notConnected": "작업을 시작하려면 먼저 {names}에 연결해 주세요. 이 에이전트를 쓰는 역할: {roles}",
   "m5.newTask.notConnectedMembers": "{names}에 연결되지 않아 다음 역할은 아직 일을 맡을 수 없어요: {roles}",
+  "m5.newTask.coordinatorNotConnected": "{names}에 연결되지 않아 작업을 만들어도 총괄과 팀이 일을 시작하지 못해요. 이 에이전트를 쓰는 역할: {roles}",
   "m5.newTask.connect": "연결하기",
   "m5.newTask.costNote": "보내면 연결된 구독 사용량이 쓰일 수 있어요.",
   "m5.preferences.theme": "화면 밝기",
