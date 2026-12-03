@@ -1,0 +1,60 @@
+name: CI push
+
+# main·feature/ade에 들어온 커밋(병합 결과)과 수동 실행의 최종 전체 CI.
+# PR 판정과 섞이지 않게 workflow와 판정 잡 이름(`CI gate (push)`)을 따로 둔다. 이 workflow는
+# `CI gate (PR)` 체크를 만들지 않는다. workflow_dispatch 실행의 체크는 GitHub 규칙상 PR
+# 필수 검사로 인정되지 않는다(진단용). 실행마다 끝까지 돌고 서로 취소하지 않는다.
+# 설계: docs/proposals/CI-TRIGGER-DESIGN.md
+on:
+  push:
+    branches: [main, feature/ade]
+  workflow_dispatch:
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci-checks.yml
+
+  # 그 push(또는 수동 실행) SHA의 잡 결과만으로 판정한다. `always()`인 이유는 CI gate (PR)와
+  # 같다(취소·실패에서도 실패로 보고).
+  gate:
+    name: CI gate (push)
+    needs: [checks]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: push 판정
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_SHA: ${{ github.sha }}
+          RUN_REF: ${{ github.ref }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          summary() { echo "$1" >>"$GITHUB_STEP_SUMMARY"; }
+          echo "검사한 SHA: $RUN_SHA ($RUN_REF, $EVENT_NAME)"
+          echo "잡 결과: $(jq -c 'map_values({result, verdict: .outputs.verdict})' <<<"$NEEDS_JSON")"
+
+          reasons=()
+          case "$EVENT_NAME" in
+            push|workflow_dispatch) ;;
+            *) reasons+=("잘못된 이벤트 $EVENT_NAME(push·workflow_dispatch만)") ;;
+          esac
+          actual="$(jq -c 'keys' <<<"$NEEDS_JSON")"
+          [ "$actual" = '["checks"]' ] || reasons+=("기다리는 잡 목록이 바뀜: $actual (기대 [\"checks\"])")
+          while IFS= read -r line; do
+            [ -n "$line" ] && reasons+=("성공하지 않은 잡 $line")
+          done < <(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"' <<<"$NEEDS_JSON")
+          # 호출 잡 result만으로는 내부 판정을 확신할 수 없다. 내부 verdict 잡의 출력을 직접 본다.
+          inner="$(jq -r '.checks.outputs.verdict // ""' <<<"$NEEDS_JSON")"
+          [ "$inner" = "success" ] || reasons+=("내부 검사 판정(checks / verdict)이 success가 아님: '${inner}'")
+
+          if [ "${#reasons[@]}" -gt 0 ]; then
+            echo "::error title=전체 CI 미통과::$(printf '%s; ' "${reasons[@]}")"
+            summary "## 전체 CI 미통과 ($RUN_REF)"
+            for r in "${reasons[@]}"; do summary "- $r"; done
+            exit 1
+          fi
+          echo "전체 CI 통과: $RUN_REF $RUN_SHA"
+          summary "## 전체 CI 통과"
+          summary "$RUN_REF \`$RUN_SHA\`: website·test·sidecar 모두 success"
