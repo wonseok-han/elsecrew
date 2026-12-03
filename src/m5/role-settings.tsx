@@ -4,7 +4,7 @@ import type { ChatUiController } from "./chat-state.ts";
 import type { ModelChoicesResult } from "./contracts/model-choices-v1.ts";
 import { validateProjectCatalogResult } from "./contracts/project-catalog-v1.ts";
 import { G5_ROLES_MAX_V3, G5_ROLE_NAME_MAX_BYTES_V3, G5_ROLE_RESPONSIBILITY_MAX_BYTES_V3, isBlankText, roleNameProblemsV3, sameJsonValue, utf8ByteLength as nameBytes, type ProjectRoleSettingsV1, type RoleDefinitionV3, type RoleProfileV1 } from "./contracts/run-recovery-v1.ts";
-import { cachedModels, hasUsableModel, loadModels } from "./model-catalog.ts";
+import { cachedModels, hasUsableModel, isCodexPolicyMismatch, loadModels } from "./model-catalog.ts";
 import { connectedOf, modelListState, runtimeName } from "./model-availability.ts";
 import { useProviderConnections } from "./use-provider-connections.ts";
 import { roleColorIndex, roleInitial } from "./role-colors.ts";
@@ -91,7 +91,7 @@ export function RoleSettings({ navigationGuard, settings, disabled, feedback, on
   // The last list that could not be read, with the reason for "details".
   const [choiceFailure, setChoiceFailure] = useState<{ runtime: RoleProfileV1["runtime"]; detail: string } | null>(null);
   // "Use recommended models" could not read a list it needed.
-  const [fillError, setFillError] = useState(false);
+  const [fillError, setFillError] = useState<boolean | "codexPolicy">(false);
   const [choicesBusy, setChoicesBusy] = useState(false);
   // An agent that is not connected gets no list (the engine refuses it):
   // nothing is asked for until it is, and the screen says where to connect.
@@ -178,7 +178,7 @@ export function RoleSettings({ navigationGuard, settings, disabled, feedback, on
         const model = needs(item) ? recommended(item.runtime) : undefined;
         return model ? { ...item, modelSelector: model.modelSelector, reasoningEffort: item.runtime === "codex" ? (model.reasoningEfforts.includes("medium") ? "medium" : model.reasoningEfforts[0] ?? null) : null } : item;
       }) }));
-    } catch { if (epoch === choiceEpoch.current) { setFillError(true); rereadConnections(); } }
+    } catch (error) { if (epoch === choiceEpoch.current) { setFillError(isCodexPolicyMismatch(error) ? "codexPolicy" : true); rereadConnections(); } }
     finally { if (epoch === choiceEpoch.current) setChoicesBusy(false); }
   };
   const selectedRuntime = roles.find(role => role.roleId === selectedRole)?.runtime;
@@ -433,7 +433,7 @@ export function RoleSettings({ navigationGuard, settings, disabled, feedback, on
       <button type="button" disabled={disabled || busy} onClick={() => { const action = discardAction; setDiscardAction(null); if (action === "close") finishClose(); else if (action === "appDefaults") void run(loadAppDefaults); else void run(onReload); }}>{t(discardAction === "close" ? "m5.roles.discardClose" : discardAction === "appDefaults" ? "m5.roles.discardLoadApp" : "m5.roles.discardReload")}</button>
     </section>}
     <details className="m5-settings-help"><summary>{t("m5.roles.how")}</summary><p>{t("m5.roles.help")}</p><p>{t("m5.roles.teamHelp")}</p></details>
-    {fillError && <p role="alert" className="m5-error">{t("m5.roles.choicesError")}</p>}
+    {fillError && <p role="alert" className="m5-error">{t(fillError === "codexPolicy" ? "m5.provider.codexPolicyMismatch" : "m5.roles.choicesError")}</p>}
     {nameProblems.some(Boolean) && <p role="alert" className="m5-error">{t("m5.roles.nameFix")}</p>}
     <div className="m5-team-editor">
     <div className="m5-team-pane" ref={listRef}>
@@ -510,7 +510,7 @@ export function RoleSettings({ navigationGuard, settings, disabled, feedback, on
         {modelState === "notConnected" && <><p>{t("m5.roles.models.notConnected", { name: runtimeName(selected.runtime) })}</p>
           {onConnect && <button type="button" className="m5-secondary m5-role-connect" disabled={editing} onClick={() => connect(selected.runtime)}>{t("m5.roles.models.connect")}</button>}</>}
         {(modelState === "checking" || modelState === "loading") && <p>{t(modelState === "checking" ? "m5.roles.models.checking" : "m5.roles.models.loading")}</p>}
-        {modelState === "failed" && <><p>{t("m5.roles.models.failed")}</p>
+        {modelState === "failed" && <><p>{t(isCodexPolicyMismatch(choiceFailure?.detail) ? "m5.provider.codexPolicyMismatch" : "m5.roles.models.failed")}</p>
           <button type="button" className="m5-secondary" disabled={editing || choicesBusy} onClick={() => void loadChoices(selected, true)}>{t("m5.roles.models.retry")}</button>
           <details><summary>{t("m5.feedback.details")}</summary><pre>{choiceFailure?.detail}</pre></details></>}
         {modelState === "empty" && <p>{t("m5.roles.models.empty")}</p>}

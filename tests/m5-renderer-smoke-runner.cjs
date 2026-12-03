@@ -176,6 +176,16 @@ app.whenReady().then(async () => {
     if (failedNotice.getAttribute('role') !== 'alert' || !failedNotice.querySelector('details pre')?.textContent.includes('synthetic catalog failure')) throw new Error('model list failure hides its cause');
     if (document.querySelectorAll('#m5-role-editor select')[1].disabled) throw new Error('a failed refresh took away the list already shown');
     ${capture("01c-roles-failed")}
+    // Codex reports a permission policy this app cannot verify (a newer Codex):
+    // the same failed state, saying it is a version mismatch, with retry and details.
+    window.m5SmokeModelFailure = 'requestBlocked: Codex preflight failed at effective filesystem or network policy (unknown policy entries: 1)';
+    refreshModels().click();
+    await ${waitFor("modelState() === 'failed' && document.querySelector('#m5-role-editor .m5-role-models details pre')?.textContent.includes('effective filesystem or network policy')", "policy mismatch failure")};
+    const policyNotice = document.querySelector('#m5-role-editor .m5-role-models');
+    if (policyNotice.getAttribute('role') !== 'alert' || !policyNotice.querySelector('p').textContent.includes('Codex 버전') || policyNotice.querySelector('p').textContent.includes('잠시 뒤 다시 시도')) throw new Error('a Codex version mismatch reads as a generic failure');
+    if (![...policyNotice.querySelectorAll('button')].some(button => button.textContent === '다시 시도') || [...policyNotice.querySelectorAll('button')].some(button => button.textContent.includes('Codex'))) throw new Error('the version mismatch lost its plain retry');
+    if (document.querySelectorAll('#m5-role-editor select')[1].disabled) throw new Error('a refused refresh took away the list already shown');
+    ${capture("01c2-roles-codex-policy")}
     window.m5SmokeModelFailure = null;
     const retries = window.m5SmokeModelQueries.length;
     [...failedNotice.querySelectorAll('button')].find(button => button.textContent === '다시 시도').click();

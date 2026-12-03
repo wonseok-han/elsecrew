@@ -38,6 +38,15 @@ function remember(runtime: Runtime, result: ModelChoicesResult, at: number) {
   } catch { /* the session cache still works */ }
 }
 export function catalogCheckedAt(runtime: Runtime) { return restore(runtime)?.at; }
+/**
+ * The engine refused the permission policy the installed Codex reported
+ * (for example a newer Codex that reports a field this app does not know).
+ * It is a version mismatch, not a connection or sign-in problem; the engine
+ * keeps refusing (fail closed) until the app understands the new shape.
+ */
+export function isCodexPolicyMismatch(error: unknown): boolean {
+  return (error instanceof Error ? error.message : String(error)).includes("Codex preflight failed at effective filesystem or network policy");
+}
 export function cachedModels(runtime: Runtime) { return restore(runtime)?.result.models; }
 /**
  * A role has a usable model when one is saved and the provider's last known

@@ -2,6 +2,60 @@
 
 최신 macOS visible combined 측정(2026-11-10, HEAD1ebf8383)은 유휴441.58MiB만400MiB 기준을 초과했다. 최대746.36MiB·잔류증분33.34MiB·입력29.7ms·main/renderer long-task35.653/55ms는 이번 단회에서 기준 이내다. 진단 FAIL이며 전체G6/10회 반복 통과는 아니다. 시험 앱/임시 프로젝트는 정리했다. 유휴 예산은 사용자 승인으로512MiB로 변경했으며 과거 FAIL은 보존한다. Windows 후보076e23a0 추가CI 승인·실제 재검증 및 최종 통합·출시 검증이 남는다.
 
+### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — 로컬 통합: PR #30(e45fa933) + Codex 0.173 호환 v2(cbe81830) (`orca/ade-integrate-pr30-codex`, 미push)
+
+- 방법: e45fa933에서 새 브랜치를 만들고 cbe81830을 `--no-ff`로 머지했다. 기존 두 브랜치는 그대로다.
+- 충돌 정리:
+  - `role-settings.tsx`: PR #30 구조(`choiceFailure` 상세, 미연결·로딩·실패·빈 목록 분리, '자세히 보기', `fillError`, `rereadConnections`)를 유지했다.
+  - 역할 칸의 실패 상태: `choiceFailure.detail`이 `isCodexPolicyMismatch`면 `m5.roles.models.failed` 대신 `m5.provider.codexPolicyMismatch`를 보여 준다. '다시 시도'와 '자세히 보기'는 그대로 둔다.
+  - '추천 모델로 바꾸기' 실패(`fillError`)도 같은 안내를 쓴다.
+  - `ko/en.ts`는 양쪽 키를 모두 남겼다. `history.md`는 양쪽 엔트리와 핵심 발견을 모두 보존했다.
+- 시험 추가: renderer smoke에 정책 불일치 실패 단계를 넣었다(캡처 `01c2-roles-codex-policy`). 실패 상자 안의 버전 안내, 일반 실패 문구 없음, 대상 이름 없는 '다시 시도', 상세의 원문, 이미 보이던 목록 유지를 확인한다.
+- 검증:
+  - `npm test` 1083/1083, `pnpm build`(tsc+vite) 통과.
+  - renderer smoke dark·light 3/3 통과(QA F1~F3, 처음 시작하기, 일반 재진입 단계 포함).
+  - core 278+3 통과. sidecar 전체 결과는 `INTEGRATION-REVIEW.md`(미커밋)에 적었다.
+  - 네이티브 smoke 3종은 창을 띄우고 포커스를 가져가서 실행하지 않았다(창 숨김 조건).
+- 남은 일: 통합본 독립 검토, 오너 미리보기 교체(계획은 `INTEGRATION-REVIEW.md`), 0.173 계정 필요 계약의 실계정 확인.
+
+### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — Codex 0.173 호환 v2: 진단에 공개 명세 키만 이름 표시 (`orca/ade-codex-0173-compat-v2`, 기준 e59f7b8f, 미push)
+
+- 독립 검토 결과: e59f7b8f의 권한 비교 동등성은 PASS였다. 보완 요청은 진단 정제 1건이었다. 미지 키 이름이 소문자 식별자면 그대로 진단에 나왔다.
+- 수정:
+  - `named_config.rs` `DOCUMENTED_POLICY_KEYS`에 openai/codex `PermissionProfileToml` 공개 필드만 넣었다(`credentials`·`description`·`extends`·`filesystem`·`network`·`workspace_roots`). 진단에는 이 이름들만 나온다.
+  - 그 밖의 키는 이름 없이 `unknown policy entries: N`으로 개수만 남긴다.
+  - 권한 비교(`normalized_policy`/`matches_policy`)와 실행 관문은 바꾸지 않았다.
+  - sidecar 실패 조립은 `accept_failure`로 분리했다. 동작은 같고, 시험할 수 있게 하려는 목적이다.
+- 시험:
+  - core 278+3 통과.
+  - sidecar `provider_preflight_session`·`provider_permission_probe` 18 통과. 새 시험 `policy_refusal_text_never_names_undocumented_keys`는 main 로그와 화면에 그대로 가는 오류 문구에 미지 키 이름·값·경로가 없음을 확인한다.
+  - 프런트 판정기 시험 통과.
+
+### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — Codex 0.173 호환: 권한 정책 최상위 `credentials:null`만 중립으로 인정 (`orca/ade-codex-0173-compat`, 기준 cfb92015, 미push·독립 검토 전)
+
+- 발단: PR #30 미리보기(e45fa933)에서 Codex 연결 뒤 모델 목록과 Codex 사용량이 실패했다. 로그에는 `m5:models:v1` → `requestBlocked: Codex preflight failed at effective filesystem or network policy`가 남았다.
+  - ChatGPT.app 번들 Codex가 2026-12-03 09:57 `0.173.0-alpha.4.1`로 자동 업데이트됐다. 이 버전의 `config/read`는 이름 붙은 권한 정책 최상위에 `"credentials": null`을 새로 보고한다.
+  - 로그인 확인 경로는 이 정책을 비교하지 않는다. 그래서 연결 표시('연결됨')는 정확했다.
+  - 조사 기록은 `orca/ade-codex-query`의 `CODEX-QUERY-REPORT.md`(미커밋)에 있다.
+- 근거: openai/codex PR #62358(`5387162ef031`, `rust-v0.173.0-alpha.4.1`에 포함)이 `PermissionProfileToml.credentials: Option<CredentialPermissionsToml>`를 추가했다. `CredentialPermissionsToml {}`는 설정 항목이 없는 예약 테이블이다(`deny_unknown_fields`).
+  - 오프라인 재현(계정 없는 임시 `CODEX_HOME`, `--strict-config`): 0.173과 0.167.2의 정책은 `credentials:null`(과 0.171의 `transparent_tcp:null`)만 빼면 같다.
+  - `credentials={}`를 넘기면 `{}`로 보고된다. 필드를 넣으면 Codex가 시작을 거부한다(`unknown field … there are no fields`).
+- 수정:
+  - `named_config.rs`: `normalized_policy`의 최상위 null 기본값 목록에 `credentials`를 추가했다. null일 때만 지우므로 `{}`·값·문자열은 계속 불일치다.
+  - 불일치 때 `policy_mismatch_summary`가 다른 최상위 키 이름만 돌려준다(예: `unexpected: credentials`, `differs: network`). 값·경로는 내보내지 않고, 이름이 소문자 식별자가 아니면 `?`로 바꾸며, 최대 8개까지만 적는다.
+  - `match_configuration`이 `ConfigurationMismatch { reason, policy_keys }`를 돌려준다. `exchange.rs`는 `diagnostic_detail()`을 제공하고, sidecar의 `stage_failure_with`가 메시지 뒤에 `(…)`로 붙인다.
+  - 화면: `isCodexPolicyMismatch`(`model-catalog.ts`)가 이 경우를 구별한다. 역할 화면과 사용량 패널은 `m5.provider.codexPolicyMismatch`(ko/en) 안내를 보여 준다.
+- 시험:
+  - `cargo test -p elsecrew-core` 278+3 통과. 새 Rust 시험은 5개다(0.159.2·0.173 null 통과, credentials 값·미지 키·기존 필드 변경 거부, 요약에 값·경로 없음, exchange 단계).
+  - `credentials`를 목록에서 빼면 새 시험 4개가 실패하는 것을 확인했다.
+  - `provider_permission_probe` 거부 사례에 credentials 값 3종을 추가했다.
+  - `npm test` 1074 통과, `pnpm build` 통과, `git diff --check` 통과. `cargo test -p elsecrew-sidecar` 결과는 `COMPAT-REVIEW.md`에 적는다.
+- 남은 일:
+  - 권한 경계 변경이라 독립 검토가 필요하다(`COMPAT-REVIEW.md`, 미커밋).
+  - 0.173의 `account/read`·`account/rateLimits/read`·`model/list`·`thread/start` 형식은 계정이 있어야 확인할 수 있어 미검증이다.
+  - PR #30의 `role-settings.tsx` 변경과 병합 충돌이 예상된다(작은 범위).
+  - 실행 경로(incremental)의 실패 문구에는 키 이름을 붙이지 않았다.
+
 ### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — PR #30 재검증 남은 1건: 연결 요청 대상이 일반 경로에 남던 문제 (`orca/ade-models-connect-guide`, 기준 3e0522cc)
 
 - 재검증 결과: F1~F3와 처음 시작하기 연결 안내는 PASS였다. 남은 결함은 하나였다. '설정에서 연결'로 카드에 간 뒤 연결하지 않고 홈으로 돌아가서 설정 → 에이전트로 다시 들어가면, 이전 대상 카드의 강조·배너·안내 한 줄이 남았다.
@@ -317,6 +371,10 @@ Codex 3차 확인(HEAD fcb5d7e1): B1 해소·두 속성 시험 유효, B2의 기
 - 위저드 6단계: 에이전트 선택 → 진단 → 설치 → 로그인 → 첫 프로젝트 → 졸업식
 - 주요 모듈: 기존 Tauri `src-tauri/src/`, 공용 Rust `crates/elsecrew-{core,protocol,sidecar}`, M5 셸 `electron/`과 작업대 `src/m5/`
 ## 핵심 결정·발견 (고정 — 재조사 방지)
+- **Codex 버전 변화와 권한 정책 비교(2026-12-03)**:
+  - ChatGPT.app 번들 Codex는 스스로 업데이트되고, 앱은 이 번들을 1순위로 쓴다. 새 Codex가 `config/read`의 이름 붙은 권한 정책에 필드를 추가하면, 엄격 비교(`named_config.rs` `normalized_policy`)가 모델 목록·사용량·실행을 막는다. 로그인 확인과 연결 표시는 이 비교를 하지 않아 '연결됨'으로 남는다.
+  - 새 필드는 공식 소스로 의미를 확인한 null 기본값만 목록에 더한다. 0.171에서는 `transparent_tcp`, 0.173에서는 최상위 `credentials`를 더했다(openai/codex#62358, 설정 항목이 없는 예약 테이블).
+  - 값이 있거나 모르는 키가 오면 계속 거부한다. 거부 메시지에는 공개 명세 키 이름(`DOCUMENTED_POLICY_KEYS`)만 붙고, 그 밖의 키는 `unknown policy entries: N`으로 개수만 남는다.
 - **모델 목록과 공급자 연결(2026-12-03)**: sidecar는 앱 연결 설정이 꺼진 공급자의 `agent.getModelChoices`·`getCapabilities`·`run.startAgent`를 `providerDisconnected`로 거부한다(`lib.rs` `require_provider_connection`). sidecar client 오류 문자열에는 `requestBlocked: …`만 남아 code가 사라진다. 그래서 화면은 `useProviderConnections`(readConnections + `CONNECTIONS_CHANGED`)로 연결을 먼저 읽고, 미연결 공급자에는 요청하지 않는다. renderer smoke 가짜 bridge도 같은 거부를 흉내 내므로, 목록이 필요한 smoke 단계는 `window.m5SmokeConnect(runtime, true)`로 먼저 연결해야 한다. 연결되면 앱이 로그인 확인("check")을 스스로 보낸다.
 - **시험 안정성 함정(2026-11-27, ADE 안정화 B)**
   - flock은 열린 파일에 붙고, 같은 프로세스가 `pre_exec`(fork→exec)로 띄우는 자식은 exec 전까지 모든 열린 파일을 복사해 쥔다. 잠금 판단 직후 닫아도 자식 쪽 복사본이 잠금을 잠깐 유지한다. 그래서 복구 판단의 잠금(`lock_exclusive`)은 바쁘면 100ms 다시 묻고서야 "살아 있는 주인"으로 본다. 새 잠금 판단을 만들 때도 같은 방식을 쓴다. 실행 경로 전부를 posix_spawn으로 바꾸는 것은 범위가 커서 하지 않았다.

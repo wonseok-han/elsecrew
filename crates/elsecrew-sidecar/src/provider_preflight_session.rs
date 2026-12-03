@@ -30,10 +30,27 @@ fn failure() -> SidecarError {
 }
 
 fn stage_failure(stage: &'static str) -> SidecarError {
+    stage_failure_with(stage, None)
+}
+
+/// `detail` carries key names only (from `PreflightExchange::diagnostic_detail`),
+/// never provider values, paths or account data.
+fn stage_failure_with(stage: &'static str, detail: Option<&str>) -> SidecarError {
     SidecarError::new(
         "providerPreflightFailed",
-        format!("Codex preflight failed at {stage}"),
+        match detail {
+            Some(detail) => format!("Codex preflight failed at {stage} ({detail})"),
+            None => format!("Codex preflight failed at {stage}"),
+        },
     )
+}
+
+/// The error for a refused reply: the exchange's fixed stage (or the stage it
+/// was at) plus its key-name detail. This text reaches the main-process log
+/// and the screen's technical details unchanged.
+fn accept_failure(flow: &PreflightExchange, stage: &'static str) -> SidecarError {
+    let detail = flow.diagnostic_stage();
+    stage_failure_with(if detail == "exchange state" { stage } else { detail }, flow.diagnostic_detail())
 }
 
 fn remaining_preflight_budget(budget: Duration, elapsed: Duration, stage: &'static str) -> Result<Duration, SidecarError> {
@@ -657,10 +674,7 @@ fn check_claimed(
         let accepted = flow.accept(&reply);
         #[cfg(test)]
         eprintln!("preflight stage={previous:?} accepted={}", accepted.is_ok());
-        let state = accepted.map_err(|_| {
-            let detail = flow.diagnostic_stage();
-            stage_failure(if detail == "exchange state" { stage } else { detail })
-        })?;
+        let state = accepted.map_err(|_| accept_failure(flow, stage))?;
         if state == PreflightState::ConfigurationMatched {
             return if thread_cwd.is_none() {
                 Ok(())
@@ -951,6 +965,56 @@ mod tests {
     use elsecrew_core::provider::vendor_observation::codex_preflight::ExpectedProfile;
     use serde_json::json;
     use std::process::{Command, Stdio};
+
+    /// The refusal text for a mismatched effective policy is what the main
+    /// process logs and the screen shows. An undocumented key is only counted:
+    /// its name and value never appear; a documented one is named, never its value.
+    #[test]
+    fn policy_refusal_text_never_names_undocumented_keys() {
+        use elsecrew_core::provider::BoundedObservation;
+        let home = "/app/profile";
+        let cwd = std::path::Path::new("/managed/snapshot");
+        for (extra, wanted) in [
+            (vec![("private_field_sentinel", json!(null)), ("/Users/PRIVATE/.ssh", json!("write"))], "(unknown policy entries: 2)"),
+            (vec![("credentials", json!({"inject":"PRIVATE_VALUE"})), ("other_private_sentinel", json!("PRIVATE_VALUE"))], "(unexpected: credentials; unknown policy entries: 1)"),
+        ] {
+            let mut flow = PreflightExchange::with_named_permission(
+                &ExpectedProfile {
+                    model: "catalog-probe",
+                    reasoning_effort: "medium",
+                    approval: elsecrew_core::provider::vendor_observation::codex_preflight::CodexApprovalPolicy::OnRequest,
+                },
+                home, cwd, ExpectedPermission::ReadOnly,
+            ).unwrap();
+            let mut policy = elsecrew_core::provider::vendor_observation::codex_preflight::named_config::expected_write_policy(std::path::Path::new(home), cwd);
+            policy["filesystem"]["/managed/snapshot"]["."] = json!("read");
+            let mut config = json!({"model":"catalog-probe","model_provider":"openai","model_reasoning_effort":"medium","approval_policy":"on-request",
+                "default_permissions":"elsecrew-snapshot","permissions":{"elsecrew-snapshot":policy},"features":{"hooks":false,"apps":false,"plugins":false}});
+            let flags = config.clone();
+            for (key, value) in &extra {
+                config["permissions"]["elsecrew-snapshot"][*key] = value.clone();
+            }
+            let replies = [
+                json!({"id":1,"result":{"userAgent":"test","codexHome":home,"platformFamily":"unix","platformOs":"macos"}}),
+                json!({"id":2,"result":{"config":config,"layers":[
+                    {"name":{"type":"sessionFlags"},"config":flags},
+                    {"name":{"type":"user","file":"/app/profile/config.toml"},"config":{"cli_auth_credentials_store":"file"}},
+                    {"name":{"type":"system","file":"/etc/codex/config.toml"},"config":{}}
+                ]}}),
+            ];
+            flow.next_frames().unwrap();
+            flow.accept(&BoundedObservation::new(replies[0].to_string().into_bytes()).unwrap()).unwrap();
+            flow.next_frames().unwrap();
+            let stage = flow.diagnostic_stage();
+            assert!(flow.accept(&BoundedObservation::new(replies[1].to_string().into_bytes()).unwrap()).is_err());
+            let error = accept_failure(&flow, stage);
+            assert_eq!(error.kind(), "providerPreflightFailed");
+            assert_eq!(error.detail(), format!("Codex preflight failed at effective filesystem or network policy {wanted}"));
+            for secret in ["private_field_sentinel", "other_private_sentinel", "PRIVATE", "/Users", "inject"] {
+                assert!(!error.detail().contains(secret), "{secret}: {}", error.detail());
+            }
+        }
+    }
 
     #[test]
     fn preflight_deadline_preserves_fixed_stage_and_exact_boundary() {

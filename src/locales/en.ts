@@ -820,6 +820,7 @@ export const en: Record<MessageKey, string> = {
   "m5.roles.models.failed": "Couldn't load the models. Try again in a moment.",
   "m5.roles.models.retry": "Try again",
   "m5.roles.models.empty": "The model list came back empty. Reload it, or enter a model under “Advanced · custom model” below.",
+  "m5.provider.codexPolicyMismatch": "This app cannot yet verify the permission settings reported by the installed Codex version, so Codex is paused for safety. Please update the app. If this continues, ask for help.",
   "m5.roles.readOnly": "Permissions: read-only",
   "m5.roles.write": "Permissions: write only in the isolated workspace",
   "m5.roles.invalid": "Check the model name and reasoning effort for each role. Model names cannot be empty, and values cannot exceed the length limits.",
