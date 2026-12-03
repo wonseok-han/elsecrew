@@ -91,11 +91,20 @@ pub fn matches_write_policy(value: &Value, home: &Path, workspace: &Path) -> boo
 }
 
 fn matches_policy(value: &Value, expected: &Value) -> bool {
+    normalized_policy(value).is_some_and(|normalized| normalized == *expected)
+}
+
+/// The reported policy without the vendor's known `null` serializer defaults.
+/// None when a section is not an object (always a mismatch).
+fn normalized_policy(value: &Value) -> Option<Value> {
     let mut normalized = value.clone();
-    // Observed serializer defaults (0.159.2; `transparent_tcp` since 0.171),
-    // not an arbitrary null-field bypass.
+    // Observed serializer defaults (0.159.2; `transparent_tcp` since 0.171;
+    // top-level `credentials` since 0.173), not an arbitrary null-field
+    // bypass. `credentials` is a reserved table that accepts no settings yet
+    // (openai/codex#62358, `CredentialPermissionsToml {}`): only its absent
+    // (`null`) form is neutral. An empty or filled table still mismatches.
     for (object, keys) in [
-        ("", &["description", "extends", "workspace_roots"][..]),
+        ("", &["description", "extends", "workspace_roots", "credentials"][..]),
         ("filesystem", &["glob_scan_max_depth"][..]),
         (
             "network",
@@ -117,20 +126,78 @@ fn matches_policy(value: &Value, expected: &Value) -> bool {
         ),
     ] {
         let target = if object.is_empty() {
-            &mut normalized
+            Some(&mut normalized)
         } else {
-            &mut normalized[object]
+            normalized.get_mut(object)
         };
-        let Some(map) = target.as_object_mut() else {
-            return false;
-        };
+        // A missing section has no defaults to remove; the comparison below
+        // still refuses it. A section that is not an object refuses here.
+        let Some(target) = target else { continue };
+        let map = target.as_object_mut()?;
         for key in keys {
             if map.get(*key).is_some_and(Value::is_null) {
                 map.remove(*key);
             }
         }
     }
-    normalized == *expected
+    Some(normalized)
+}
+
+/// Diagnostic only, never an admission decision: top-level policy key names
+/// (no values, no paths) that differ from the expected policy, e.g.
+/// `unexpected: credentials` for a key the app does not know or a known
+/// default carrying a value. A name that is not a plain lowercase field
+/// identifier is reported as `?` so nothing from the report leaks through.
+pub(super) fn policy_mismatch_summary(value: &Value, expected: &Value) -> Option<String> {
+    let name = |key: &str| {
+        if !key.is_empty() && key.len() <= 64 && key.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_') {
+            key.to_owned()
+        } else {
+            "?".to_owned()
+        }
+    };
+    let list = |mut names: Vec<String>| {
+        names.sort();
+        names.dedup();
+        let more = names.len().saturating_sub(8);
+        names.truncate(8);
+        if more > 0 {
+            names.push(format!("+{more}"));
+        }
+        names.join(", ")
+    };
+    let Some(normalized) = normalized_policy(value) else {
+        return Some("policy shape".into());
+    };
+    let (Some(observed), Some(expected)) = (normalized.as_object(), expected.as_object()) else {
+        return Some("policy shape".into());
+    };
+    let unexpected: Vec<_> = observed.keys().filter(|key| !expected.contains_key(*key)).map(|key| name(key)).collect();
+    let differs: Vec<_> = expected.iter()
+        .filter(|(key, value)| observed.get(*key) != Some(*value))
+        .map(|(key, _)| name(key)).collect();
+    let mut parts = Vec::new();
+    if !unexpected.is_empty() {
+        parts.push(format!("unexpected: {}", list(unexpected)));
+    }
+    if !differs.is_empty() {
+        parts.push(format!("differs: {}", list(differs)));
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
+}
+
+/// Why a reported configuration was refused: a fixed stage label, plus for
+/// a policy mismatch the differing top-level key names (never values).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ConfigurationMismatch {
+    pub(super) reason: &'static str,
+    pub(super) policy_keys: Option<String>,
+}
+
+impl From<&'static str> for ConfigurationMismatch {
+    fn from(reason: &'static str) -> Self {
+        Self { reason, policy_keys: None }
+    }
 }
 
 /// Reported layer provenance only. This does not prove that startup extensions
@@ -262,7 +329,7 @@ pub(super) fn match_configuration(
     workspace: &Path,
     expected: &ExpectedProfile<'_>,
     permission: ExpectedPermission,
-) -> Result<(), &'static str> {
+) -> Result<(), ConfigurationMismatch> {
     let mut policy = expected_write_policy(home, workspace);
     if permission == ExpectedPermission::ReadOnly {
         policy["filesystem"][workspace.to_str().ok_or("workspace path")?]["."] = json!("read");
@@ -279,11 +346,12 @@ pub(super) fn match_configuration(
     }
     // The process setting stays on-request; the thread carries the run's policy.
     check_configuration_layers(&result, home, expected, &policy, "on-request")?;
-    if !matches_policy(
-        &result["config"]["permissions"]["elsecrew-snapshot"],
-        &policy,
-    ) {
-        return Err("effective filesystem or network policy");
+    let effective = &result["config"]["permissions"]["elsecrew-snapshot"];
+    if !matches_policy(effective, &policy) {
+        return Err(ConfigurationMismatch {
+            reason: "effective filesystem or network policy",
+            policy_keys: policy_mismatch_summary(effective, &policy),
+        });
     }
     Ok(())
 }
@@ -318,5 +386,139 @@ mod tests {
         let mut unknown = observed.clone();
         unknown["network"]["not_a_known_default"] = Value::Null;
         assert!(!matches_write_policy(&unknown, home, workspace));
+    }
+
+    /// 0.159.2 reported the named policy without `transparent_tcp` and
+    /// without `credentials`; that form keeps matching.
+    #[test]
+    fn codex_0_159_2_null_defaults_still_match() {
+        let home = Path::new("/managed/profile");
+        let workspace = Path::new("/managed/workspace");
+        let mut observed = expected_write_policy(home, workspace);
+        for key in ["description", "extends", "workspace_roots"] {
+            observed[key] = Value::Null;
+        }
+        observed["filesystem"]["glob_scan_max_depth"] = Value::Null;
+        for key in [
+            "proxy_url", "enable_socks5", "socks_url", "enable_socks5_udp", "allow_upstream_proxy",
+            "dangerously_allow_non_loopback_proxy", "dangerously_allow_all_unix_sockets", "mode",
+            "domains", "unix_sockets", "allow_local_binding", "mitm",
+        ] {
+            observed["network"][key] = Value::Null;
+        }
+        assert!(matches_write_policy(&observed, home, workspace));
+    }
+
+    /// Exactly what 0.173.0-alpha.4.1 reports from `config/read` for the
+    /// catalog probe (offline, accountless CODEX_HOME; 2026-12-03): the 0.171
+    /// nulls plus a top-level `"credentials": null`.
+    fn codex_0_173_observed(home: &Path, workspace: &Path) -> Value {
+        let mut observed = expected_write_policy(home, workspace);
+        observed["filesystem"][workspace.to_str().unwrap()]["."] = json!("read");
+        for key in ["description", "extends", "workspace_roots", "credentials"] {
+            observed[key] = Value::Null;
+        }
+        observed["filesystem"]["glob_scan_max_depth"] = Value::Null;
+        for key in [
+            "proxy_url", "enable_socks5", "transparent_tcp", "socks_url", "enable_socks5_udp",
+            "allow_upstream_proxy", "dangerously_allow_non_loopback_proxy",
+            "dangerously_allow_all_unix_sockets", "mode", "domains", "unix_sockets",
+            "allow_local_binding", "mitm",
+        ] {
+            observed["network"][key] = Value::Null;
+        }
+        observed
+    }
+
+    fn read_only_policy(home: &Path, workspace: &Path) -> Value {
+        let mut policy = expected_write_policy(home, workspace);
+        policy["filesystem"][workspace.to_str().unwrap()]["."] = json!("read");
+        policy
+    }
+
+    #[test]
+    fn codex_0_173_credentials_null_matches() {
+        let home = Path::new("/managed/profile");
+        let workspace = Path::new("/managed/workspace");
+        let observed = codex_0_173_observed(home, workspace);
+        assert!(matches_policy(&observed, &read_only_policy(home, workspace)));
+        // The write form with the same nulls matches its own policy too.
+        let mut write = observed.clone();
+        write["filesystem"][workspace.to_str().unwrap()]["."] = json!("write");
+        assert!(matches_write_policy(&write, home, workspace));
+        assert_eq!(policy_mismatch_summary(&observed, &read_only_policy(home, workspace)), None);
+    }
+
+    #[test]
+    fn codex_0_173_credentials_with_any_value_still_mismatches() {
+        let home = Path::new("/managed/profile");
+        let workspace = Path::new("/managed/workspace");
+        let policy = read_only_policy(home, workspace);
+        for value in [json!({}), json!({"inject":"x"}), json!("x"), json!(true), json!([]), json!(0)] {
+            let mut observed = codex_0_173_observed(home, workspace);
+            observed["credentials"] = value.clone();
+            assert!(!matches_policy(&observed, &policy), "{value}");
+            assert_eq!(policy_mismatch_summary(&observed, &policy).as_deref(), Some("unexpected: credentials"), "{value}");
+        }
+    }
+
+    #[test]
+    fn unknown_top_level_keys_and_changed_fields_still_mismatch() {
+        let home = Path::new("/managed/profile");
+        let workspace = Path::new("/managed/workspace");
+        let policy = read_only_policy(home, workspace);
+        for key in ["future_field", "secrets", "credential"] {
+            for value in [Value::Null, json!({}), json!(false)] {
+                let mut observed = codex_0_173_observed(home, workspace);
+                observed[key] = value;
+                assert!(!matches_policy(&observed, &policy), "{key}");
+                assert_eq!(policy_mismatch_summary(&observed, &policy), Some(format!("unexpected: {key}")));
+            }
+        }
+        // Existing limits are not relaxed: a set default, a wider rule or
+        // enabled network all still mismatch and name only the section.
+        for (pointer, value, summary) in [
+            ("/description", json!("x"), "unexpected: description"),
+            ("/extends", json!(":workspace"), "unexpected: extends"),
+            ("/workspace_roots", json!({"/outside":true}), "unexpected: workspace_roots"),
+            ("/network/enabled", json!(true), "differs: network"),
+            ("/network/transparent_tcp", json!(true), "differs: network"),
+            ("/filesystem/:root", json!("read"), "differs: filesystem"),
+            ("/filesystem/glob_scan_max_depth", json!(3), "differs: filesystem"),
+        ] {
+            let mut observed = codex_0_173_observed(home, workspace);
+            let (parent, field) = pointer.rsplit_once('/').unwrap();
+            let target = if parent.is_empty() { &mut observed } else { observed.pointer_mut(parent).unwrap() };
+            target[field] = value;
+            assert!(!matches_policy(&observed, &policy), "{pointer}");
+            assert_eq!(policy_mismatch_summary(&observed, &policy).as_deref(), Some(summary), "{pointer}");
+        }
+        let mut wider = codex_0_173_observed(home, workspace);
+        wider["filesystem"]["/Users"] = json!("write");
+        assert!(!matches_policy(&wider, &policy));
+        // The path itself is never echoed: only the section name.
+        assert_eq!(policy_mismatch_summary(&wider, &policy).as_deref(), Some("differs: filesystem"));
+        let mut missing = codex_0_173_observed(home, workspace);
+        missing.as_object_mut().unwrap().remove("network");
+        assert!(!matches_policy(&missing, &policy));
+        assert_eq!(policy_mismatch_summary(&missing, &policy).as_deref(), Some("differs: network"));
+    }
+
+    #[test]
+    fn mismatch_summary_never_echoes_values_or_paths() {
+        let home = Path::new("/managed/profile");
+        let workspace = Path::new("/managed/workspace");
+        let policy = read_only_policy(home, workspace);
+        let mut observed = codex_0_173_observed(home, workspace);
+        observed["/Users/PRIVATE/.ssh"] = json!("write");
+        observed["Token-PRIVATE"] = json!("sk-PRIVATE");
+        for index in 0..12 {
+            observed[format!("extra_{index:02}")] = Value::Null;
+        }
+        let summary = policy_mismatch_summary(&observed, &policy).unwrap();
+        assert!(!summary.contains("PRIVATE") && !summary.contains('/'), "{summary}");
+        assert_eq!(summary, "unexpected: ?, extra_00, extra_01, extra_02, extra_03, extra_04, extra_05, extra_06, +5");
+        assert_eq!(policy_mismatch_summary(&json!("x"), &policy).as_deref(), Some("policy shape"));
+        assert_eq!(policy_mismatch_summary(&json!({"filesystem":"x","network":{}}), &policy).as_deref(), Some("policy shape"));
     }
 }

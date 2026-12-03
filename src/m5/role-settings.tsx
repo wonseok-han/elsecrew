@@ -4,7 +4,7 @@ import type { ChatUiController } from "./chat-state.ts";
 import type { ModelChoicesResult } from "./contracts/model-choices-v1.ts";
 import { validateProjectCatalogResult } from "./contracts/project-catalog-v1.ts";
 import { G5_ROLES_MAX_V3, G5_ROLE_NAME_MAX_BYTES_V3, G5_ROLE_RESPONSIBILITY_MAX_BYTES_V3, isBlankText, roleNameProblemsV3, sameJsonValue, utf8ByteLength as nameBytes, type ProjectRoleSettingsV1, type RoleDefinitionV3, type RoleProfileV1 } from "./contracts/run-recovery-v1.ts";
-import { cachedModels, hasUsableModel, loadModels } from "./model-catalog.ts";
+import { cachedModels, hasUsableModel, isCodexPolicyMismatch, loadModels } from "./model-catalog.ts";
 import { roleColorIndex, roleInitial } from "./role-colors.ts";
 import { isLegacyRoleId, roleLabel } from "./role-names.ts";
 import { insertTemplate, ROLE_TEMPLATE_KEYS, templateInTeam, templatePermission, templateText, type RoleTemplateKey } from "./role-templates.ts";
@@ -86,7 +86,7 @@ export function RoleSettings({ navigationGuard, settings, disabled, feedback, on
   const [undoConflict, setUndoConflict] = useState<UndoConflict | null>(null);
   // Role IDs are user-visible opaque strings; a Map avoids prototype keys such as `constructor`.
   const [choices, setChoices] = useState<ReadonlyMap<string, ModelChoicesResult["models"]>>(() => new Map());
-  const [choicesError, setChoicesError] = useState(false);
+  const [choicesError, setChoicesError] = useState<boolean | "codexPolicy">(false);
   const [choicesBusy, setChoicesBusy] = useState(false);
   const [fillMissed, setFillMissed] = useState(false);
   const choiceEpoch = useRef(0);
@@ -131,7 +131,7 @@ export function RoleSettings({ navigationGuard, settings, disabled, feedback, on
         return item.runtime === role.runtime && ((!item.modelSelector && item.roleId === role.roleId) || initialDefault)
           ? { ...item, modelSelector: defaults[0].modelSelector, reasoningEffort: role.runtime === "codex" ? (defaults[0].reasoningEfforts.includes("medium") ? "medium" : defaults[0].reasoningEfforts[0] ?? null) : null } : item;
       }) }));
-    } catch { if (epoch === choiceEpoch.current) setChoicesError(true); }
+    } catch (error) { if (epoch === choiceEpoch.current) setChoicesError(isCodexPolicyMismatch(error) ? "codexPolicy" : true); }
     finally { if (epoch === choiceEpoch.current) setChoicesBusy(false); }
   };
   const usable = (role: RoleProfileV1) => hasUsableModel(role.runtime, role.modelSelector, choices.get(role.roleId) ?? cachedModels(role.runtime));
@@ -158,7 +158,7 @@ export function RoleSettings({ navigationGuard, settings, disabled, feedback, on
         const model = needs(item) ? recommended(item.runtime) : undefined;
         return model ? { ...item, modelSelector: model.modelSelector, reasoningEffort: item.runtime === "codex" ? (model.reasoningEfforts.includes("medium") ? "medium" : model.reasoningEfforts[0] ?? null) : null } : item;
       }) }));
-    } catch { if (epoch === choiceEpoch.current) setChoicesError(true); }
+    } catch (error) { if (epoch === choiceEpoch.current) setChoicesError(isCodexPolicyMismatch(error) ? "codexPolicy" : true); }
     finally { if (epoch === choiceEpoch.current) setChoicesBusy(false); }
   };
   const selectedRuntime = roles.find(role => role.roleId === selectedRole)?.runtime;
@@ -399,7 +399,7 @@ export function RoleSettings({ navigationGuard, settings, disabled, feedback, on
       <button type="button" disabled={disabled || busy} onClick={() => { const action = discardAction; setDiscardAction(null); if (action === "close") finishClose(); else if (action === "appDefaults") void run(loadAppDefaults); else void run(onReload); }}>{t(discardAction === "close" ? "m5.roles.discardClose" : discardAction === "appDefaults" ? "m5.roles.discardLoadApp" : "m5.roles.discardReload")}</button>
     </section>}
     <details className="m5-settings-help"><summary>{t("m5.roles.how")}</summary><p>{t("m5.roles.help")}</p><p>{t("m5.roles.teamHelp")}</p></details>
-    {choicesError && <p role="alert">{t("m5.roles.choicesError")}</p>}
+    {choicesError && <p role="alert">{t(choicesError === "codexPolicy" ? "m5.provider.codexPolicyMismatch" : "m5.roles.choicesError")}</p>}
     {nameProblems.some(Boolean) && <p role="alert" className="m5-error">{t("m5.roles.nameFix")}</p>}
     <div className="m5-team-editor">
     <div className="m5-team-pane" ref={listRef}>

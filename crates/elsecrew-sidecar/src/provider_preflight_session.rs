@@ -30,9 +30,18 @@ fn failure() -> SidecarError {
 }
 
 fn stage_failure(stage: &'static str) -> SidecarError {
+    stage_failure_with(stage, None)
+}
+
+/// `detail` carries key names only (from `PreflightExchange::diagnostic_detail`),
+/// never provider values, paths or account data.
+fn stage_failure_with(stage: &'static str, detail: Option<&str>) -> SidecarError {
     SidecarError::new(
         "providerPreflightFailed",
-        format!("Codex preflight failed at {stage}"),
+        match detail {
+            Some(detail) => format!("Codex preflight failed at {stage} ({detail})"),
+            None => format!("Codex preflight failed at {stage}"),
+        },
     )
 }
 
@@ -659,7 +668,7 @@ fn check_claimed(
         eprintln!("preflight stage={previous:?} accepted={}", accepted.is_ok());
         let state = accepted.map_err(|_| {
             let detail = flow.diagnostic_stage();
-            stage_failure(if detail == "exchange state" { stage } else { detail })
+            stage_failure_with(if detail == "exchange state" { stage } else { detail }, flow.diagnostic_detail())
         })?;
         if state == PreflightState::ConfigurationMatched {
             return if thread_cwd.is_none() {

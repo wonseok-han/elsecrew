@@ -811,6 +811,7 @@ export const en: Record<MessageKey, string> = {
   "m5.roles.chooseModel": "Choose a model",
   "m5.roles.choicesNeedChat": "Open a task in this project to query supported models.",
   "m5.roles.choicesError": "Could not load models. Check your agent connection and try again.",
+  "m5.provider.codexPolicyMismatch": "This app cannot yet verify the permission settings reported by the installed Codex version, so Codex is paused for safety. Please update the app. If this continues, ask for help.",
   "m5.roles.readOnly": "Permissions: read-only",
   "m5.roles.write": "Permissions: write only in the isolated workspace",
   "m5.roles.invalid": "Check the model name and reasoning effort for each role. Model names cannot be empty, and values cannot exceed the length limits.",

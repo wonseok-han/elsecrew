@@ -810,6 +810,7 @@ export const ko = {
   "m5.roles.chooseModel": "모델을 선택하세요",
   "m5.roles.choicesNeedChat": "이 프로젝트의 작업을 먼저 열면 지원 모델을 조회할 수 있어요.",
   "m5.roles.choicesError": "모델 목록을 확인하지 못했어요. 에이전트 연결 상태를 확인한 뒤 다시 시도해 주세요.",
+  "m5.provider.codexPolicyMismatch": "설치된 Codex 버전이 알려 준 권한 설정을 이 앱이 아직 확인할 수 없어서, 안전을 위해 Codex 사용을 멈췄어요. 앱을 업데이트해 주세요. 계속되면 도움을 요청해 주세요.",
   "m5.roles.readOnly": "권한: 읽기 전용",
   "m5.roles.write": "권한: 격리된 작업 공간에만 쓰기",
   "m5.roles.invalid": "모든 역할의 모델 이름과 추론 수준을 확인해 주세요. 모델 이름은 비울 수 없고, 지나치게 긴 값은 저장할 수 없어요.",

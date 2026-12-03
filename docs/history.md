@@ -2,6 +2,31 @@
 
 최신 macOS visible combined 측정(2026-11-10, HEAD1ebf8383)은 유휴441.58MiB만400MiB 기준을 초과했다. 최대746.36MiB·잔류증분33.34MiB·입력29.7ms·main/renderer long-task35.653/55ms는 이번 단회에서 기준 이내다. 진단 FAIL이며 전체G6/10회 반복 통과는 아니다. 시험 앱/임시 프로젝트는 정리했다. 유휴 예산은 사용자 승인으로512MiB로 변경했으며 과거 FAIL은 보존한다. Windows 후보076e23a0 추가CI 승인·실제 재검증 및 최종 통합·출시 검증이 남는다.
 
+### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — Codex 0.173 호환: 권한 정책 최상위 `credentials:null`만 중립으로 인정 (`orca/ade-codex-0173-compat`, 기준 cfb92015, 미push·독립 검토 전)
+
+- 발단: PR #30 미리보기(e45fa933)에서 Codex 연결 뒤 모델 목록과 Codex 사용량이 실패했다. 로그에는 `m5:models:v1` → `requestBlocked: Codex preflight failed at effective filesystem or network policy`가 남았다.
+  - ChatGPT.app 번들 Codex가 2026-12-03 09:57 `0.173.0-alpha.4.1`로 자동 업데이트됐다. 이 버전의 `config/read`는 이름 붙은 권한 정책 최상위에 `"credentials": null`을 새로 보고한다.
+  - 로그인 확인 경로는 이 정책을 비교하지 않는다. 그래서 연결 표시('연결됨')는 정확했다.
+  - 조사 기록은 `orca/ade-codex-query`의 `CODEX-QUERY-REPORT.md`(미커밋)에 있다.
+- 근거: openai/codex PR #62358(`5387162ef031`, `rust-v0.173.0-alpha.4.1`에 포함)이 `PermissionProfileToml.credentials: Option<CredentialPermissionsToml>`를 추가했다. `CredentialPermissionsToml {}`는 설정 항목이 없는 예약 테이블이다(`deny_unknown_fields`).
+  - 오프라인 재현(계정 없는 임시 `CODEX_HOME`, `--strict-config`): 0.173과 0.167.2의 정책은 `credentials:null`(과 0.171의 `transparent_tcp:null`)만 빼면 같다.
+  - `credentials={}`를 넘기면 `{}`로 보고된다. 필드를 넣으면 Codex가 시작을 거부한다(`unknown field … there are no fields`).
+- 수정:
+  - `named_config.rs`: `normalized_policy`의 최상위 null 기본값 목록에 `credentials`를 추가했다. null일 때만 지우므로 `{}`·값·문자열은 계속 불일치다.
+  - 불일치 때 `policy_mismatch_summary`가 다른 최상위 키 이름만 돌려준다(예: `unexpected: credentials`, `differs: network`). 값·경로는 내보내지 않고, 이름이 소문자 식별자가 아니면 `?`로 바꾸며, 최대 8개까지만 적는다.
+  - `match_configuration`이 `ConfigurationMismatch { reason, policy_keys }`를 돌려준다. `exchange.rs`는 `diagnostic_detail()`을 제공하고, sidecar의 `stage_failure_with`가 메시지 뒤에 `(…)`로 붙인다.
+  - 화면: `isCodexPolicyMismatch`(`model-catalog.ts`)가 이 경우를 구별한다. 역할 화면과 사용량 패널은 `m5.provider.codexPolicyMismatch`(ko/en) 안내를 보여 준다.
+- 시험:
+  - `cargo test -p elsecrew-core` 278+3 통과. 새 Rust 시험은 5개다(0.159.2·0.173 null 통과, credentials 값·미지 키·기존 필드 변경 거부, 요약에 값·경로 없음, exchange 단계).
+  - `credentials`를 목록에서 빼면 새 시험 4개가 실패하는 것을 확인했다.
+  - `provider_permission_probe` 거부 사례에 credentials 값 3종을 추가했다.
+  - `npm test` 1074 통과, `pnpm build` 통과, `git diff --check` 통과. `cargo test -p elsecrew-sidecar` 결과는 `COMPAT-REVIEW.md`에 적는다.
+- 남은 일:
+  - 권한 경계 변경이라 독립 검토가 필요하다(`COMPAT-REVIEW.md`, 미커밋).
+  - 0.173의 `account/read`·`account/rateLimits/read`·`model/list`·`thread/start` 형식은 계정이 있어야 확인할 수 있어 미검증이다.
+  - PR #30의 `role-settings.tsx` 변경과 병합 충돌이 예상된다(작은 범위).
+  - 실행 경로(incremental)의 실패 문구에는 키 이름을 붙이지 않았다.
+
 ### 2026-12-01 · by Claude Opus 5.5 (claude-opus-5-5) — PR #28 Codex 4차 확인(시드 계획 파일 링크) 반영: 파일·폴더 생성 지점 전수 정리 (`orca/ade-read-latency-ledger`)
 4차 확인 `/private/tmp/elsecrew-pr28-r4.6bBlrT/REVIEW-pr28-r4.md`(대상 2e43af61). 측정 도구의 새 설계는 통과. 남은 차단: Rust 시드가 끝에 `seed.json`을 `std::fs::write`로 열어 생성 중 놓인 링크를 따라 외부 파일을 덮어썼다. 지시대로 두 파일의 생성·쓰기 지점을 모두 나열해 고쳤다(git 자식 프로세스 제외).
 
@@ -461,6 +486,10 @@ PR #18 머지(68503092) 뒤 WIP(afaaa370)를 그 위로 옮겨 이어 갔다. �
 - 위저드 6단계: 에이전트 선택 → 진단 → 설치 → 로그인 → 첫 프로젝트 → 졸업식
 - 주요 모듈: 기존 Tauri `src-tauri/src/`, 공용 Rust `crates/elsecrew-{core,protocol,sidecar}`, M5 셸 `electron/`과 작업대 `src/m5/`
 ## 핵심 결정·발견 (고정 — 재조사 방지)
+- **Codex 버전 변화와 권한 정책 비교(2026-12-03)**:
+  - ChatGPT.app 번들 Codex는 스스로 업데이트되고, 앱은 이 번들을 1순위로 쓴다. 새 Codex가 `config/read`의 이름 붙은 권한 정책에 필드를 추가하면, 엄격 비교(`named_config.rs` `normalized_policy`)가 모델 목록·사용량·실행을 막는다. 로그인 확인과 연결 표시는 이 비교를 하지 않아 '연결됨'으로 남는다.
+  - 새 필드는 공식 소스로 의미를 확인한 null 기본값만 목록에 더한다. 0.171에서는 `transparent_tcp`, 0.173에서는 최상위 `credentials`를 더했다(openai/codex#62358, 설정 항목이 없는 예약 테이블).
+  - 값이 있거나 모르는 키가 오면 계속 거부한다. 거부 메시지에는 키 이름만 붙는다.
 - **시험 안정성 함정(2026-11-27, ADE 안정화 B)**
   - flock은 열린 파일에 붙고, 같은 프로세스가 `pre_exec`(fork→exec)로 띄우는 자식은 exec 전까지 모든 열린 파일을 복사해 쥔다. 잠금 판단 직후 닫아도 자식 쪽 복사본이 잠금을 잠깐 유지한다. 그래서 복구 판단의 잠금(`lock_exclusive`)은 바쁘면 100ms 다시 묻고서야 "살아 있는 주인"으로 본다. 새 잠금 판단을 만들 때도 같은 방식을 쓴다. 실행 경로 전부를 posix_spawn으로 바꾸는 것은 범위가 커서 하지 않았다.
   - 세션 줄 읽기는 큰 줄 자리가 없으면 128KiB 경계에서 멈춘다(`provider_login_io`). 읽기 한 번이 경계를 넘으면 자리 검사를 건너뛴 채 줄이 끝날 수 있었다.

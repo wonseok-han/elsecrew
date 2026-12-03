@@ -327,10 +327,16 @@ fn normalized_policy_does_not_accept_added_authority() {
     valid["extends"] = Value::Null;
     valid["network"]["domains"] = Value::Null;
     assert!(matches_policy(&valid, home, workspace));
+    // Codex 0.173 reports the reserved credentials table as null: neutral.
+    valid["credentials"] = Value::Null;
+    assert!(matches_policy(&valid, home, workspace));
     for (field, value) in [
         ("extends", json!(":workspace")),
         ("workspace_roots", json!({"/outside":true})),
         ("unknown", Value::Null),
+        ("credentials", json!({})),
+        ("credentials", json!({"inject":"x"})),
+        ("credentials", json!("x")),
     ] {
         let mut changed = valid.clone();
         changed[field] = value;
