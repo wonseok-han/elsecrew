@@ -4,7 +4,9 @@ import type { ChatUiController } from "./chat-state.ts";
 import type { ModelChoicesResult } from "./contracts/model-choices-v1.ts";
 import { validateProjectCatalogResult } from "./contracts/project-catalog-v1.ts";
 import { G5_ROLES_MAX_V3, G5_ROLE_NAME_MAX_BYTES_V3, G5_ROLE_RESPONSIBILITY_MAX_BYTES_V3, isBlankText, roleNameProblemsV3, sameJsonValue, utf8ByteLength as nameBytes, type ProjectRoleSettingsV1, type RoleDefinitionV3, type RoleProfileV1 } from "./contracts/run-recovery-v1.ts";
-import { cachedModels, hasUsableModel, loadModels } from "./model-catalog.ts";
+import { cachedModels, hasUsableModel, isCodexPolicyMismatch, loadModels } from "./model-catalog.ts";
+import { connectedOf, modelListState, runtimeName } from "./model-availability.ts";
+import { useProviderConnections } from "./use-provider-connections.ts";
 import { roleColorIndex, roleInitial } from "./role-colors.ts";
 import { isLegacyRoleId, roleLabel } from "./role-names.ts";
 import { insertTemplate, ROLE_TEMPLATE_KEYS, templateInTeam, templatePermission, templateText, type RoleTemplateKey } from "./role-templates.ts";
@@ -16,7 +18,7 @@ import { canAddWorker, canRemoveWorker, coordinatorDefaults, duplicateWorker, in
 /** Project team roles (dialog) and the app defaults (settings page). Moved from workbench.tsx (custom roles R0). */
 export type RoleNavigationGuard = { current: ((next: () => void) => void) | null };
 
-export function AppRoleDefaultsEditor({ disabled, onClose, navigationGuard, activeChat }: { activeChat: ReturnType<ChatUiController["snapshot"]>["activeChat"]; disabled: boolean; onClose: () => void; navigationGuard: RoleNavigationGuard }) {
+export function AppRoleDefaultsEditor({ disabled, onClose, navigationGuard, activeChat, onConnect }: { activeChat: ReturnType<ChatUiController["snapshot"]>["activeChat"]; disabled: boolean; onClose: () => void; navigationGuard: RoleNavigationGuard; onConnect?: (runtime: RoleProfileV1["runtime"]) => void }) {
   const { t } = useI18n();
   const [settings, setSettings] = useState<ProjectRoleSettingsV1 | null>(null);
   const [error, setError] = useState(false);
@@ -52,7 +54,7 @@ export function AppRoleDefaultsEditor({ disabled, onClose, navigationGuard, acti
   </section>;
   return <RoleSettings navigationGuard={navigationGuard} scope="app" settings={settings} activeChat={activeChat} disabled={disabled}
     feedback={<>{error && <p role="alert">{t("m5.roles.appDefaultsError")}</p>}{saved && <p role="status">{t("m5.roles.appDefaultsSaved")}</p>}</>}
-    onSave={save} onReload={load} onClose={onClose} projectName={t("m5.roles.appDefaults")} />;
+    onSave={save} onReload={load} onClose={onClose} onConnect={onConnect} projectName={t("m5.roles.appDefaults")} />;
 }
 
 
@@ -69,7 +71,7 @@ async function readAppDefaults(): Promise<{ team: TeamDraft; revision: number } 
   return result.action === request.action ? { team: teamDraftFrom(result.settings), revision: result.settings.revision } : null;
 }
 
-export function RoleSettings({ navigationGuard, settings, disabled, feedback, onSave, onReload, onClose, returnToDraft = false, projectName, scope = "project", activeTasks = 0, onAppDefaultsResult, knownRoleIds = [] }: { navigationGuard?: RoleNavigationGuard; scope?: "project" | "app"; settings: NonNullable<ReturnType<ChatUiController["snapshot"]>["settings"]>; activeChat: ReturnType<ChatUiController["snapshot"]>["activeChat"]; disabled: boolean; feedback: ReactNode; onSave: (roles: readonly RoleProfileV1[], roleDefinitions: readonly RoleDefinitionV3[]) => Promise<boolean>; onReload: () => Promise<void>; onClose: () => void; returnToDraft?: boolean; projectName: string; activeTasks?: number; onAppDefaultsResult?: (outcome: CombinedSaveOutcome) => void; knownRoleIds?: readonly string[] }) {
+export function RoleSettings({ navigationGuard, settings, disabled, feedback, onSave, onReload, onClose, onConnect, returnToDraft = false, projectName, scope = "project", activeTasks = 0, onAppDefaultsResult, knownRoleIds = [] }: { navigationGuard?: RoleNavigationGuard; onConnect?: (runtime: RoleProfileV1["runtime"]) => void; scope?: "project" | "app"; settings: NonNullable<ReturnType<ChatUiController["snapshot"]>["settings"]>; activeChat: ReturnType<ChatUiController["snapshot"]>["activeChat"]; disabled: boolean; feedback: ReactNode; onSave: (roles: readonly RoleProfileV1[], roleDefinitions: readonly RoleDefinitionV3[]) => Promise<boolean>; onReload: () => Promise<void>; onClose: () => void; returnToDraft?: boolean; projectName: string; activeTasks?: number; onAppDefaultsResult?: (outcome: CombinedSaveOutcome) => void; knownRoleIds?: readonly string[] }) {
   const { t, lang } = useI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const initial = useMemo(() => teamDraftFrom(settings), [settings]);
@@ -86,8 +88,15 @@ export function RoleSettings({ navigationGuard, settings, disabled, feedback, on
   const [undoConflict, setUndoConflict] = useState<UndoConflict | null>(null);
   // Role IDs are user-visible opaque strings; a Map avoids prototype keys such as `constructor`.
   const [choices, setChoices] = useState<ReadonlyMap<string, ModelChoicesResult["models"]>>(() => new Map());
-  const [choicesError, setChoicesError] = useState(false);
+  // The last list that could not be read, with the reason for "details".
+  const [choiceFailure, setChoiceFailure] = useState<{ runtime: RoleProfileV1["runtime"]; detail: string } | null>(null);
+  // "Use recommended models" could not read a list it needed.
+  const [fillError, setFillError] = useState<boolean | "codexPolicy">(false);
   const [choicesBusy, setChoicesBusy] = useState(false);
+  // An agent that is not connected gets no list (the engine refuses it):
+  // nothing is asked for until it is, and the screen says where to connect.
+  const [connections, rereadConnections] = useProviderConnections(!disabled);
+  const connected = (runtime: RoleProfileV1["runtime"]) => connectedOf(connections, runtime);
   const [fillMissed, setFillMissed] = useState(false);
   const choiceEpoch = useRef(0);
   // Removed members, newest last, so a removal can be undone before saving.
@@ -112,15 +121,16 @@ export function RoleSettings({ navigationGuard, settings, disabled, feedback, on
   for (const roleId of knownRoleIds) taken.current.add(roleId);
   useEffect(() => {
     choiceEpoch.current += 1;
-    setChoices(new Map()); setChoicesError(false);
+    setChoices(new Map()); setChoiceFailure(null); setFillError(false);
     return () => { choiceEpoch.current += 1; };
   }, [settings]);
   const loadChoices = async (role: RoleProfileV1, refresh = false) => {
     if (!window.m5Models) return;
+    if (connected(role.runtime) !== true) { setChoicesBusy(false); return; }
     const epoch = ++choiceEpoch.current;
     const cached = cachedModels(role.runtime);
     if (cached) setChoices(old => new Map(old).set(role.roleId, cached));
-    setChoicesBusy(true); setChoicesError(false);
+    setChoicesBusy(true); setChoiceFailure(null);
     try {
       const result = await loadModels(role.runtime, input => window.m5Models!.request(input), refresh);
       if (epoch !== choiceEpoch.current) return;
@@ -131,25 +141,35 @@ export function RoleSettings({ navigationGuard, settings, disabled, feedback, on
         return item.runtime === role.runtime && ((!item.modelSelector && item.roleId === role.roleId) || initialDefault)
           ? { ...item, modelSelector: defaults[0].modelSelector, reasoningEffort: role.runtime === "codex" ? (defaults[0].reasoningEfforts.includes("medium") ? "medium" : defaults[0].reasoningEfforts[0] ?? null) : null } : item;
       }) }));
-    } catch { if (epoch === choiceEpoch.current) setChoicesError(true); }
+    } catch (error) {
+      if (epoch !== choiceEpoch.current) return;
+      setChoiceFailure({ runtime: role.runtime, detail: error instanceof Error ? error.message : String(error) });
+      // Disconnected meanwhile (in another window): the screen then says so instead.
+      rereadConnections();
+    }
     finally { if (epoch === choiceEpoch.current) setChoicesBusy(false); }
   };
   const usable = (role: RoleProfileV1) => hasUsableModel(role.runtime, role.modelSelector, choices.get(role.roleId) ?? cachedModels(role.runtime));
   // One click gives every role without a usable model its provider's
   // recommendation. Only the draft changes; saving stays explicit.
+  // Only connected agents are asked; roles of the others stay as they are.
   const fillRecommended = async () => {
     if (!window.m5Models) return;
     const epoch = ++choiceEpoch.current;
-    setChoicesBusy(true); setChoicesError(false); setFillMissed(false);
+    setChoicesBusy(true); setFillError(false); setFillMissed(false);
     try {
       const catalogs = new Map<RoleProfileV1["runtime"], readonly { modelSelector: string; isDefault?: boolean; reasoningEfforts: readonly string[] }[]>();
       for (const runtime of new Set(team.roles.map(role => role.runtime))) {
+        if (connected(runtime) !== true) continue;
         catalogs.set(runtime, (await loadModels(runtime, input => window.m5Models!.request(input))).models);
       }
       if (epoch !== choiceEpoch.current) return;
-      const needs = (role: RoleProfileV1) => !role.modelSelector || !catalogs.get(role.runtime)!.some(model => model.modelSelector === role.modelSelector);
+      const needs = (role: RoleProfileV1) => {
+        const models = catalogs.get(role.runtime);
+        return models !== undefined && (!role.modelSelector || !models.some(model => model.modelSelector === role.modelSelector));
+      };
       const recommended = (runtime: RoleProfileV1["runtime"]) => {
-        const defaults = catalogs.get(runtime)!.filter(model => model.isDefault);
+        const defaults = catalogs.get(runtime)?.filter(model => model.isDefault) ?? [];
         return defaults.length === 1 ? defaults[0] : undefined;
       };
       // A provider without exactly one recommendation leaves its roles as they are; say so.
@@ -158,15 +178,17 @@ export function RoleSettings({ navigationGuard, settings, disabled, feedback, on
         const model = needs(item) ? recommended(item.runtime) : undefined;
         return model ? { ...item, modelSelector: model.modelSelector, reasoningEffort: item.runtime === "codex" ? (model.reasoningEfforts.includes("medium") ? "medium" : model.reasoningEfforts[0] ?? null) : null } : item;
       }) }));
-    } catch { if (epoch === choiceEpoch.current) setChoicesError(true); }
+    } catch (error) { if (epoch === choiceEpoch.current) { setFillError(isCodexPolicyMismatch(error) ? "codexPolicy" : true); rereadConnections(); } }
     finally { if (epoch === choiceEpoch.current) setChoicesBusy(false); }
   };
   const selectedRuntime = roles.find(role => role.roleId === selectedRole)?.runtime;
+  // Asked again once the agent is connected (the settings page, another window).
+  const selectedConnected = selectedRuntime ? connected(selectedRuntime) : null;
   useEffect(() => {
     const role = roles.find(item => item.roleId === selectedRole);
     if (role) void loadChoices(role);
     return () => { choiceEpoch.current++; };
-  }, [selectedRole, selectedRuntime, settings]);
+  }, [selectedRole, selectedRuntime, settings, selectedConnected]);
   const dirty = settingsDraftDirty(draft, sameTeam);
   // The screen's own corrections (a recommended model) are not "unsaved
   // changes", but they can be kept by saving.
@@ -213,6 +235,12 @@ export function RoleSettings({ navigationGuard, settings, disabled, feedback, on
     return () => { navigationGuard.current = null; };
   }, [navigationGuard, busy, dirty, discardAction]);
   const requestClose = () => { if (!busy && discardAction === null) { if (dirty) setDiscardAction("close"); else finishClose(); } };
+  // Leaving for the agents page asks about unsaved edits first, as closing does.
+  const connect = (runtime: RoleProfileV1["runtime"]) => {
+    if (!onConnect || busy || discardAction !== null) return;
+    const go = () => onConnect(runtime);
+    if (dirty) { pendingNavigation.current = go; setDiscardAction("close"); } else go();
+  };
   const label = (roleId: string) => roleLabel(roleId, team.roleDefinitions, t);
   const pickModel = (role: RoleProfileV1, selector: string) => {
     const model = choices.get(role.roleId)?.find(item => item.modelSelector === selector);
@@ -354,6 +382,12 @@ export function RoleSettings({ navigationGuard, settings, disabled, feedback, on
   const selected = roles.find(role => role.roleId === selectedRole) ?? roles[0]!;
   const selectedDefinition = team.roleDefinitions.find(item => item.roleId === selected.roleId);
   const coordinatorSelected = selected.roleId === "coordinator";
+  // While the agent is not connected (or not yet known) a remembered list is
+  // not offered: nothing can be picked, by pointer or keyboard, and the saved
+  // model stays shown and kept as it is.
+  const selectedConnectedNow = connected(selected.runtime) === true;
+  const showSavedModel = Boolean(selected.modelSelector) && (usable(selected) || !selectedConnectedNow);
+  const modelState = modelListState({ connected: connected(selected.runtime), loading: choicesBusy, failed: choiceFailure?.runtime === selected.runtime, models: choices.get(selected.roleId) });
   const addMenu = (index: number, anchor: string | null) => <div className="m5-team-menu m5-team-add-menu" role="menu" aria-label={t("m5.roles.addMenu")}
     onKeyDown={event => menuKeys(event, () => anchor ? menuButtons.current.get(anchor) : listRef.current?.querySelector<HTMLButtonElement>(".m5-team-add-button"))}>
     {full && <p className="m5-team-menu-note">{t("m5.roles.full", { max: G5_ROLES_MAX_V3 - 1 })}</p>}
@@ -399,7 +433,7 @@ export function RoleSettings({ navigationGuard, settings, disabled, feedback, on
       <button type="button" disabled={disabled || busy} onClick={() => { const action = discardAction; setDiscardAction(null); if (action === "close") finishClose(); else if (action === "appDefaults") void run(loadAppDefaults); else void run(onReload); }}>{t(discardAction === "close" ? "m5.roles.discardClose" : discardAction === "appDefaults" ? "m5.roles.discardLoadApp" : "m5.roles.discardReload")}</button>
     </section>}
     <details className="m5-settings-help"><summary>{t("m5.roles.how")}</summary><p>{t("m5.roles.help")}</p><p>{t("m5.roles.teamHelp")}</p></details>
-    {choicesError && <p role="alert">{t("m5.roles.choicesError")}</p>}
+    {fillError && <p role="alert" className="m5-error">{t(fillError === "codexPolicy" ? "m5.provider.codexPolicyMismatch" : "m5.roles.choicesError")}</p>}
     {nameProblems.some(Boolean) && <p role="alert" className="m5-error">{t("m5.roles.nameFix")}</p>}
     <div className="m5-team-editor">
     <div className="m5-team-pane" ref={listRef}>
@@ -438,8 +472,8 @@ export function RoleSettings({ navigationGuard, settings, disabled, feedback, on
         {menu?.kind === "add" && menu.anchor === null && addMenu(menu.index, null)}
       </div>
       <div className="m5-role-team-tools">
-        {roles.some(role => !usable(role)) && <button type="button" className="m5-secondary" disabled={editing || choicesBusy || !window.m5Models} onClick={() => void fillRecommended()}>{t("m5.roles.fillRecommended")}</button>}
-        <button type="button" className="m5-secondary" disabled={editing || choicesBusy || !window.m5Models} onClick={() => void loadChoices(selected, true)}>{t(choicesBusy ? "m5.roles.busy" : "m5.roles.loadChoices")}</button>
+        {roles.some(role => !usable(role)) && <button type="button" className="m5-secondary" disabled={editing || choicesBusy || !window.m5Models || !roles.some(role => !usable(role) && connected(role.runtime) === true)} onClick={() => void fillRecommended()}>{t("m5.roles.fillRecommended")}</button>}
+        <button type="button" className="m5-secondary" disabled={editing || choicesBusy || !window.m5Models || connected(selected.runtime) !== true} onClick={() => void loadChoices(selected, true)}>{t(choicesBusy ? "m5.roles.busy" : "m5.roles.loadChoices")}</button>
         {fillMissed && <small role="status">{t("m5.roles.fillMissed")}</small>}
       </div>
       <p className="m5-sr-only" role="status" aria-live="polite">{announcement}</p>
@@ -459,19 +493,28 @@ export function RoleSettings({ navigationGuard, settings, disabled, feedback, on
       <p className="m5-role-field-wide m5-role-text-meta"><small>{t(coordinatorSelected ? "m5.roles.coordinatorHelp" : "m5.roles.responsibilityHelp")}</small><small className={responsibilityBytes > G5_ROLE_RESPONSIBILITY_MAX_BYTES_V3 ? "m5-error" : undefined}>{t("m5.roles.responsibilityBytes", { count: responsibilityBytes, max: G5_ROLE_RESPONSIBILITY_MAX_BYTES_V3 })}</small></p>
       {looksLikeSecret(`${selectedName}\n${selectedDefinition?.responsibility ?? ""}`) && <p className="m5-role-field-wide m5-role-warning" role="alert">{t("m5.roles.secretWarning")}</p>}
       <label>{t("m5.roles.runtime")}<select disabled={editing} value={selected.runtime} onChange={event => {
-        choiceEpoch.current++; setChoices(new Map()); setChoicesError(false);
+        choiceEpoch.current++; setChoices(new Map()); setChoiceFailure(null);
         setTeam(old => updateProfile(old, selected.roleId, { runtime: event.target.value as RoleProfileV1["runtime"], modelSelector: "", reasoningEffort: null }));
       }}><option value="codex">Codex</option><option value="claude-code">Claude Code</option></select></label>
-      <label>{t("m5.roles.model")}<select disabled={editing || !choices.get(selected.roleId)?.length} value={usable(selected) ? selected.modelSelector : ""} onChange={event => pickModel(selected, event.target.value)}>
+      <label>{t("m5.roles.model")}<select disabled={editing || !selectedConnectedNow || !choices.get(selected.roleId)?.length} value={showSavedModel ? selected.modelSelector : ""} onChange={event => pickModel(selected, event.target.value)}>
         <option value="">{t("m5.roles.chooseModel")}</option>
-        {usable(selected) && !choices.get(selected.roleId)?.some(model => model.modelSelector === selected.modelSelector) && <option value={selected.modelSelector}>{selected.modelSelector} · {t("m5.roles.savedModel")}</option>}
+        {showSavedModel && !choices.get(selected.roleId)?.some(model => model.modelSelector === selected.modelSelector) && <option value={selected.modelSelector}>{selected.modelSelector} · {t("m5.roles.savedModel")}</option>}
         {choices.get(selected.roleId)?.map(model => <option key={model.modelSelector} value={model.modelSelector}>{model.modelSelector}{model.resolvedModel ? ` · ${model.resolvedModel}` : ""}{model.isDefault ? ` · ${t("m5.roles.providerDefault")}` : ""}</option>)}
       </select></label>
-      <label>{t("m5.roles.reasoning")}<select disabled={editing || !choices.get(selected.roleId)} value={selected.reasoningEffort ?? ""} onChange={event => change(selected.roleId, "reasoningEffort", event.target.value || null)}>
+      <label>{t("m5.roles.reasoning")}<select disabled={editing || !selectedConnectedNow || !choices.get(selected.roleId)} value={selected.reasoningEffort ?? ""} onChange={event => change(selected.roleId, "reasoningEffort", event.target.value || null)}>
         <option value="" disabled={selected.runtime === "codex"}>{t("m5.roles.default")}</option>
         {selected.reasoningEffort && !choices.get(selected.roleId)?.find(model => model.modelSelector === selected.modelSelector)?.reasoningEfforts.includes(selected.reasoningEffort) && <option value={selected.reasoningEffort}>{selected.reasoningEffort} · {t("m5.roles.savedModel")}</option>}
         {choices.get(selected.roleId)?.find(model => model.modelSelector === selected.modelSelector)?.reasoningEfforts.map(effort => <option key={effort} value={effort}>{effort}</option>)}
       </select></label>
+      <div className="m5-role-models m5-role-field-wide" data-state={modelState} hidden={modelState === "ready"} role={modelState === "failed" ? "alert" : "status"}>
+        {modelState === "notConnected" && <><p>{t("m5.roles.models.notConnected", { name: runtimeName(selected.runtime) })}</p>
+          {onConnect && <button type="button" className="m5-secondary m5-role-connect" disabled={editing} onClick={() => connect(selected.runtime)}>{t("m5.roles.models.connect")}</button>}</>}
+        {(modelState === "checking" || modelState === "loading") && <p>{t(modelState === "checking" ? "m5.roles.models.checking" : "m5.roles.models.loading")}</p>}
+        {modelState === "failed" && <><p>{t(isCodexPolicyMismatch(choiceFailure?.detail) ? "m5.provider.codexPolicyMismatch" : "m5.roles.models.failed")}</p>
+          <button type="button" className="m5-secondary" disabled={editing || choicesBusy} onClick={() => void loadChoices(selected, true)}>{t("m5.roles.models.retry")}</button>
+          <details><summary>{t("m5.feedback.details")}</summary><pre>{choiceFailure?.detail}</pre></details></>}
+        {modelState === "empty" && <p>{t("m5.roles.models.empty")}</p>}
+      </div>
       {coordinatorSelected
         ? <div className="m5-role-permission-fixed"><span>{t("m5.roles.permission")}</span><strong>{t("m5.roles.readOnlyBadge")}</strong><small>{t("m5.roles.coordinatorPermission")}</small></div>
         : <fieldset className="m5-role-permissions" disabled={editing}><legend>{t("m5.roles.permission")}</legend>

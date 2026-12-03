@@ -12,9 +12,26 @@ window.m5SmokeClaudeUsageReads = 0;
 window.m5ClaudeUsage={read:async()=>{window.m5SmokeClaudeUsageReads++;return ({state:"available",usage:{windows:[{id:"primary",usedPercent:12,windowMinutes:300,resetsAt:null},{id:"secondary",usedPercent:27,windowMinutes:10080,resetsAt:null}]},checkedAt:Date.now()});}};
 let smokeConnections = {codex:false,"claude-code":false};
 window.m5SmokeModelQueries = [];
+window.m5SmokeCapabilityChecks = [];
+window.m5SmokeBlankModelRoles = [];
+// Connect or disconnect an agent as the settings page records it (no login here).
+window.m5SmokeConnect = async (runtime, connected) => {
+  await window.m5Projects.request({ action: "setProviderConnection", runtime, connected });
+  window.dispatchEvent(new Event("m5-provider-connections-changed"));
+};
+// A message the next model lists fail with (a provider check that went wrong), or null.
+window.m5SmokeModelFailure = null;
+// The same for one provider only: { codex: "message" }.
+window.m5SmokeModelFailures = {};
 window.m5Models = { request: async input => {
   if (input.chatId || input.roleId) throw new Error("catalog must not require a chat");
   window.m5SmokeModelQueries.push(input.runtime);
+  // As the engine answers (sidecar require_provider_connection): an agent not
+  // connected in the app gets no list. Every request is recorded above, so a
+  // screen that asks anyway is caught.
+  if (!smokeConnections[input.runtime]) throw new Error("requestBlocked: connect the provider in settings before using it");
+  if (window.m5SmokeModelFailure) throw new Error(window.m5SmokeModelFailure);
+  if (window.m5SmokeModelFailures[input.runtime]) throw new Error(window.m5SmokeModelFailures[input.runtime]);
   return { schemaVersion:1, runtime:input.runtime, scope:null, usage: input.runtime === "codex" ? {windows:[{id:"primary",usedPercent:31,windowMinutes:300,resetsAt:2000000000}]} : null, models:[
     {modelSelector:"test-model", reasoningEfforts:["medium"]},
     {modelSelector:"new-default", reasoningEfforts:["medium","high"], isDefault:true},
@@ -450,7 +467,21 @@ window.m5 = {
   onWorkspaceEvent: (listener) => unsubscribe(workspaceListeners, listener),
   prepareChatWorkspace: unexpected("prepareChatWorkspace"),
   abandonPreparedWorkspace: unexpected("abandonPreparedWorkspace"),
-  getProjectRoleSettings: async ({ projectId }) => ({
+  // Roles named here come without a model, as a fresh team does (V3 allows it).
+  getProjectRoleSettings: async ({ projectId }) => window.m5SmokeBlankModelRoles.length ? ({
+    schemaVersion: 3, projectId, revision: 1,
+    roles: [
+      { roleId: "coordinator", runtime: "codex", modelSelector: "test-model", reasoningEffort: "medium", permission: "readOnly" },
+      { roleId: "planning", runtime: "codex", modelSelector: "test-model", reasoningEffort: "medium", permission: "readOnly" },
+      { roleId: "coding", runtime: "claude-code", modelSelector: "test-model", reasoningEffort: null, permission: "workspaceWrite" },
+      { roleId: "review", runtime: "codex", modelSelector: "test-model", reasoningEffort: null, permission: "readOnly" },
+    ].map(role => window.m5SmokeBlankModelRoles.includes(role.roleId) ? { ...role, modelSelector: "", reasoningEffort: null } : role),
+    roleDefinitions: [
+      { roleId: "coordinator", name: "총괄", responsibility: "" }, { roleId: "planning", name: "기획", responsibility: "계획" },
+      { roleId: "coding", name: "개발", responsibility: "구현" }, { roleId: "review", name: "검증", responsibility: "확인" },
+    ],
+    updatedAt: "2026-08-26T00:00:00Z",
+  }) : ({
     schemaVersion: 1,
     projectId,
     revision: 1,
@@ -474,7 +505,12 @@ window.m5 = {
   inspectRecovery: unexpected("inspectRecovery"),
   markRecoveryResolved: unexpected("markRecoveryResolved"),
   onChatEvent: (listener) => unsubscribe(chatListeners, listener),
-  getAgentCapabilities: async () => ({canStart:true, blockedReason:null, fingerprint:`sha256:${"0".repeat(64)}`}),
+  // As the engine answers its pre-run check: an agent not connected in the app is refused.
+  getAgentCapabilities: async (input) => {
+    window.m5SmokeCapabilityChecks.push(input.runtime);
+    if (!smokeConnections[input.runtime]) throw new Error("requestBlocked: connect the provider in settings before using it");
+    return {canStart:true, blockedReason:null, fingerprint:`sha256:${"0".repeat(64)}`};
+  },
   startAgentRun: async (request) => {
     if (smokeMessages.length <= 100) {
       if (request.roleId !== "coordinator") throw new Error("expected coordinator");

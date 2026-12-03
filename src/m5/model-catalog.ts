@@ -38,6 +38,15 @@ function remember(runtime: Runtime, result: ModelChoicesResult, at: number) {
   } catch { /* the session cache still works */ }
 }
 export function catalogCheckedAt(runtime: Runtime) { return restore(runtime)?.at; }
+/**
+ * The engine refused the permission policy the installed Codex reported
+ * (for example a newer Codex that reports a field this app does not know).
+ * It is a version mismatch, not a connection or sign-in problem; the engine
+ * keeps refusing (fail closed) until the app understands the new shape.
+ */
+export function isCodexPolicyMismatch(error: unknown): boolean {
+  return (error instanceof Error ? error.message : String(error)).includes("Codex preflight failed at effective filesystem or network policy");
+}
 export function cachedModels(runtime: Runtime) { return restore(runtime)?.result.models; }
 /**
  * A role has a usable model when one is saved and the provider's last known
@@ -52,6 +61,8 @@ type CatalogModel = { modelSelector: string; isDefault?: boolean; reasoningEffor
  * Every role without a usable model gets its provider's one recommended model
  * (Codex at "medium" effort when offered). Null when a provider that such a
  * role needs has no single recommendation: the user then picks by hand.
+ * A provider whose list was not read (not connected) keeps its roles' saved
+ * models, as `hasUsableModel` trusts them; the pre-run check still decides.
  */
 export function withRecommendedModels<R extends { runtime: Runtime; modelSelector: string; reasoningEffort: string | null }>(
   roles: readonly R[], catalogs: ReadonlyMap<Runtime, readonly CatalogModel[]>,
@@ -59,7 +70,7 @@ export function withRecommendedModels<R extends { runtime: Runtime; modelSelecto
   const filled: R[] = [];
   for (const role of roles) {
     const models = catalogs.get(role.runtime);
-    if (models && role.modelSelector && models.some(model => model.modelSelector === role.modelSelector)) { filled.push(role); continue; }
+    if (role.modelSelector && (!models || models.some(model => model.modelSelector === role.modelSelector))) { filled.push(role); continue; }
     const defaults = models?.filter(model => model.isDefault) ?? [];
     if (defaults.length !== 1) return null;
     const model = defaults[0];

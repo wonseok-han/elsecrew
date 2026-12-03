@@ -48,6 +48,9 @@ pub struct PreflightExchange {
     isolation_cwd: Option<std::path::PathBuf>,
     isolation_warning: Option<super::super::codex_isolation_warning::IsolationWarning>,
     configuration_failure: Option<&'static str>,
+    // Top-level policy key names only (never values or paths), for a
+    // refused effective policy. Diagnostic, never admission evidence.
+    configuration_detail: Option<String>,
     display_models: Option<Vec<super::CatalogModel>>,
     display_usage: Option<serde_json::Value>,
 }
@@ -118,6 +121,7 @@ impl PreflightExchange {
             isolation_cwd: None,
             isolation_warning: None,
             configuration_failure: None,
+            configuration_detail: None,
             display_models: None,
             display_usage: None,
         })
@@ -165,6 +169,12 @@ impl PreflightExchange {
 
     pub fn display_models(&self) -> Option<&[super::CatalogModel]> {
         self.display_models.as_deref()
+    }
+
+    /// Extra diagnostic for a refused effective policy: differing top-level
+    /// key names only, e.g. `unexpected: credentials`. Never values or paths.
+    pub fn diagnostic_detail(&self) -> Option<&str> {
+        self.configuration_detail.as_deref()
     }
 
     pub fn diagnostic_stage(&self) -> &'static str {
@@ -548,8 +558,9 @@ impl PreflightExchange {
                         &profile,
                         self.permission,
                     )
-                    .map_err(|reason| {
-                        self.configuration_failure = Some(reason);
+                    .map_err(|mismatch| {
+                        self.configuration_failure = Some(mismatch.reason);
+                        self.configuration_detail = mismatch.policy_keys;
                         invalid()
                     })?;
                 } else {
@@ -983,6 +994,68 @@ mod tests {
                     .get("sandbox_workspace_write")
                     .is_none());
                 assert!(flow.start_thread(cwd).is_err());
+            }
+        }
+    }
+
+    /// Codex 0.173 reports `"credentials": null` beside the named policy. The
+    /// catalog probe passes its config stage; any credentials value, or any
+    /// other new top-level key, is refused and named (never its value).
+    #[test]
+    fn named_config_accepts_codex_0_173_null_credentials_and_names_refused_keys() {
+        let cwd = std::path::Path::new(test_path!("/managed/snapshot"));
+        let home = std::path::Path::new(test_path!("/app/profile"));
+        for (extra, refused) in [
+            (None, None),
+            (Some(("credentials", json!({}))), Some("unexpected: credentials")),
+            (Some(("credentials", json!({"inject":"PRIVATE"}))), Some("unexpected: credentials")),
+            (Some(("credentials", json!("PRIVATE"))), Some("unexpected: credentials")),
+            (Some(("future_field", Value::Null)), Some("unknown policy entries: 1")),
+        ] {
+            let mut flow = PreflightExchange::with_named_permission(
+                &ExpectedProfile {
+                    model: "catalog-probe",
+                    reasoning_effort: "medium",
+                    approval: crate::provider::vendor_observation::codex_preflight::CodexApprovalPolicy::OnRequest,
+                },
+                test_path!("/app/profile"),
+                cwd,
+                ExpectedPermission::ReadOnly,
+            )
+            .unwrap();
+            let mut values = results();
+            values[1]["config"]["model"] = json!("catalog-probe");
+            let config = &mut values[1]["config"];
+            config.as_object_mut().unwrap().remove("sandbox_mode");
+            config["default_permissions"] = json!("elsecrew-snapshot");
+            let mut policy = super::super::named_config::expected_write_policy(home, cwd);
+            policy["filesystem"][test_path!("/managed/snapshot")]["."] = json!("read");
+            config["permissions"] = json!({"elsecrew-snapshot":policy.clone()});
+            // The session flags carry the requested policy as sent; the
+            // effective value carries the 0.173 serializer form.
+            values[1]["layers"][0]["config"] = values[1]["config"].clone();
+            let effective = &mut values[1]["config"]["permissions"]["elsecrew-snapshot"];
+            for key in ["description", "extends", "workspace_roots", "credentials"] {
+                effective[key] = Value::Null;
+            }
+            effective["filesystem"]["glob_scan_max_depth"] = Value::Null;
+            effective["network"]["transparent_tcp"] = Value::Null;
+            if let Some((key, value)) = &extra {
+                effective[*key] = value.clone();
+            }
+            for (index, result) in values.iter().enumerate().take(2) {
+                flow.next_frames().unwrap();
+                let accepted = flow.accept(&reply(index, result));
+                if index == 1 && refused.is_some() {
+                    assert!(accepted.is_err());
+                    assert_eq!(flow.state(), PreflightState::Failed);
+                    assert_eq!(flow.diagnostic_stage(), "effective filesystem or network policy");
+                    assert_eq!(flow.diagnostic_detail(), refused);
+                    assert!(["PRIVATE", "future_field", "inject"].iter().all(|secret| !flow.diagnostic_detail().unwrap().contains(secret)));
+                } else {
+                    assert_eq!(accepted.unwrap(), PreflightState::Checking, "{extra:?}");
+                    assert_eq!(flow.diagnostic_detail(), None);
+                }
             }
         }
     }

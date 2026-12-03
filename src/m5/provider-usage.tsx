@@ -2,13 +2,13 @@ import { readConnections, CONNECTIONS_CHANGED, PROVIDER_AUTH_CHANGED, type Conne
 import type { ClaudeUsageResult } from "./contracts/provider-usage-v1.ts";
 import { useEffect, useId, useRef, useState } from "react";
 import { useI18n } from "../i18n.tsx";
-import { loadModels, catalogCheckedAt } from "./model-catalog.ts";
+import { loadModels, catalogCheckedAt, isCodexPolicyMismatch } from "./model-catalog.ts";
 import type { ModelChoicesResult } from "./contracts/model-choices-v1.ts";
 
 const CONNECTION_RETRIES = 40;
 const CONNECTION_RETRY_MS = 3_000;
 
-type Entry = { usage: ModelChoicesResult["usage"]; checkedAt: number; failed: boolean; state?: ClaudeUsageResult["state"] };
+type Entry = { usage: ModelChoicesResult["usage"]; checkedAt: number; failed: boolean; state?: ClaudeUsageResult["state"]; codexPolicy?: boolean };
 // No durable account usage; each app session starts without a claimed balance.
 export function ProviderUsage({ disabled }: { disabled: boolean }) {
   const { t, lang } = useI18n();
@@ -49,7 +49,7 @@ export function ProviderUsage({ disabled }: { disabled: boolean }) {
               if (window.m5Models) void loadModels(runtime,input=>window.m5Models!.request(input)).catch(()=>undefined);
             } else entry={usage:null,checkedAt:Date.now(),failed:true};
           }
-        } catch { entry={usage:null,checkedAt:Date.now(),failed:true}; }
+        } catch (error) { entry={usage:null,checkedAt:Date.now(),failed:true,codexPolicy:runtime==="codex" && isCodexPolicyMismatch(error)}; }
         if(mounted.current && epoch===generation.current) setEntries(previous=>({...previous,[runtime]:entry}));
       }));
     } catch {
@@ -97,7 +97,7 @@ export function ProviderUsage({ disabled }: { disabled: boolean }) {
             <div className="m5-usage-window"><span>{window.windowMinutes ? (window.windowMinutes >= 1440 ? t("m5.usage.days", { n: window.windowMinutes / 1440 }) : t("m5.usage.hours", { n: window.windowMinutes / 60 })) : t("m5.usage.window")}</span><span>{t("m5.usage.used", { n: Math.round(window.usedPercent) })}</span></div>
             <progress max={100} value={window.usedPercent} aria-label={t("m5.usage.used", { n: Math.round(window.usedPercent) })}/>
             {window.resetsAt !== null && <small>{t("m5.usage.reset", { time: new Date(window.resetsAt * 1000).toLocaleString(lang) })}</small>}
-          </div>) : <small>{t(busy && !entry ? "m5.usage.loading" : entry?.state === "expired" ? "m5.usage.expired" : entry?.state === "notConnected" ? (connections[runtime] ? "m5.usage.notConnected" : "m5.connection.off") : entry?.state === "retryLater" ? "m5.usage.retryLater" : "m5.usage.unavailable")}</small>}
+          </div>) : <small>{t(busy && !entry ? "m5.usage.loading" : entry?.state === "expired" ? "m5.usage.expired" : entry?.state === "notConnected" ? (connections[runtime] ? "m5.usage.notConnected" : "m5.connection.off") : entry?.state === "retryLater" ? "m5.usage.retryLater" : entry?.codexPolicy ? "m5.provider.codexPolicyMismatch" : "m5.usage.unavailable")}</small>}
           {entry?.usage && <small>{t("m5.usage.checked", { time: new Date(entry.checkedAt).toLocaleTimeString(lang) })}</small>}
         </section>;
       })}

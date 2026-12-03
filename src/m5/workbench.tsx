@@ -15,6 +15,8 @@ import { markStartScreenReady } from "./startup-mark.ts";
 import { emptyProjectGuide, parseProjectGuide, projectGuideKey, projectGuideStep, type ProjectGuidePreference } from "./project-guide-state.ts";
 import type { ChatRecordV1 } from "./contracts/run-recovery-v1.ts";
 import { hasUsableModel, loadModels, modelLabel, withRecommendedModels } from "./model-catalog.ts";
+import { connectedOf, loginProviderOf, newTaskStartCheck, runtimeName } from "./model-availability.ts";
+import { useProviderConnections } from "./use-provider-connections.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { roleColorIndex, roleInitial } from "./role-colors.ts";
 import { I18nProvider, useI18n } from "../i18n";
@@ -238,6 +240,11 @@ function M5WorkbenchReady({ bridge }: { bridge: SupportedM5Bridge }) {
   useLayoutEffect(() => { if (preferencesOpen) rememberFocus(); }, [preferencesOpen]);
   const [preferencesSection, setPreferencesSection] = useState<SettingsSection>("general");
   const [connectionReveal, setConnectionReveal] = useState<ConnectionReveal>();
+  // "Connect in Settings" asks for one agent's card for that visit only: closing
+  // settings forgets it, so the agents page opened the usual way is plain again.
+  useEffect(() => { if (!preferencesOpen) setConnectionReveal(undefined); }, [preferencesOpen]);
+  // Every request gets a new number, also after one was forgotten, so the card answers each.
+  const revealSequence = useRef(0);
   const [discardedWorkspaceNotice, setDiscardedWorkspaceNotice] = useState(false);
   const [returnToNewChat, setReturnToNewChat] = useState(false);
   /** The control that opened settings or the team roles window; focus returns there on close (PR #12 review minor 1). */
@@ -428,8 +435,6 @@ function M5WorkbenchReady({ bridge }: { bridge: SupportedM5Bridge }) {
   const resultView = activePhase ? resultBarView({ phase: activePhase, kind: activeKind, known: dispositionKnown, switching: chat.switching, failed: activeReadFailed }) : null;
   /** "Check again": the open task and every finished task in the list. */
   const recheckStandings = () => { setStandingNonce(value => value + 1); dispositions.revalidate(); dispositions.request(chat.chats.filter(item => item.chatId !== chat.activeChat?.chatId)); };
-  // The built-in team names no model; a task starts only once every role has one.
-  const unselectedRoles = chat.settings ? (() => { const team = roleSettingsAsV3(chat.settings); return team.roles.filter(role => !hasUsableModel(role.runtime, role.modelSelector)).map(role => roleLabel(role.roleId, team.roleDefinitions, t)); })() : [];
   // Any project's team at work (PR #18 review I3): the update restart and its
   // banner wait for every project, not only the one on screen. Kept current
   // below from the engine and from run notices.
@@ -703,26 +708,60 @@ function M5WorkbenchReady({ bridge }: { bridge: SupportedM5Bridge }) {
   // a first task never needs a trip to the settings screen. Saved like any
   // settings change; a provider without one recommendation leaves the choice
   // to the user.
-  const [recommendationMissing, setRecommendationMissing] = useState(false);
+  // null: nothing in the way. "none": a provider has no single recommendation
+  // (the user picks). "failed": a list could not be read; it is checked again
+  // on "Try again" and whenever a connection changes (no detour via settings).
+  const [recommendation, setRecommendation] = useState<"none" | "failed" | null>(null);
+  const [recommendationChecking, setRecommendationChecking] = useState(false);
+  const recommendationMissing = recommendation !== null;
   // "View all" in the changes panel: every file's comparison in the editor area.
   const [allChanges, setAllChanges] = useState<{ focus: { path: string; at: number } | null } | null>(null);
   useEffect(() => { setAllChanges(null); }, [snapshot.project?.id, snapshot.workspace?.workspaceIdentity, snapshot.diffFile]);
-  useEffect(() => setRecommendationMissing(false), [chat.settings?.projectId, chat.settings?.revision]);
+  useEffect(() => setRecommendation(null), [chat.settings?.projectId, chat.settings?.revision]);
+  // The engine refuses an agent that is not connected in the app: its list is
+  // not asked for, and the new-task window names it as the reason instead.
+  const [providerConnections] = useProviderConnections(admissionReady);
+  /** The team with every missing model recommended, or null; throws when a list cannot be read. Reads only. */
+  const recommendTeam = async (team: ReturnType<typeof roleSettingsAsV3>, refresh = false) => {
+    if (!window.m5Models) return null;
+    const catalogs = new Map<RoleProfileV1["runtime"], Awaited<ReturnType<typeof loadModels>>["models"]>();
+    for (const runtime of new Set(team.roles.map(role => role.runtime))) {
+      if (connectedOf(providerConnections, runtime) === false) continue;
+      catalogs.set(runtime, (await loadModels(runtime, input => window.m5Models!.request(input), refresh)).models);
+    }
+    return withRecommendedModels(team.roles, catalogs);
+  };
   const fillRecommendedRoles = async (): Promise<boolean> => {
     const settings = chatController.snapshot().settings;
     if (!settings) return false;
     const team = roleSettingsAsV3(settings);
     if (team.roles.every(role => hasUsableModel(role.runtime, role.modelSelector))) return true;
-    if (!window.m5Models) { setRecommendationMissing(true); return false; }
+    let filled: Awaited<ReturnType<typeof recommendTeam>>;
+    try { filled = await recommendTeam(team); } catch { setRecommendation("failed"); return false; }
+    if (!filled) { setRecommendation("none"); return false; }
     try {
-      const catalogs = new Map<RoleProfileV1["runtime"], Awaited<ReturnType<typeof loadModels>>["models"]>();
-      for (const runtime of new Set(team.roles.map(role => role.runtime))) catalogs.set(runtime, (await loadModels(runtime, input => window.m5Models!.request(input))).models);
-      const filled = withRecommendedModels(team.roles, catalogs);
-      if (!filled) { setRecommendationMissing(true); return false; }
       await chatController.updateSettings(filled, team.roleDefinitions);
       return chatController.snapshot().settings?.revision !== settings.revision;
-    } catch { setRecommendationMissing(true); return false; }
+    } catch { setRecommendation("failed"); return false; }
   };
+  /** "Try again" and a changed connection: read the lists again, store nothing (Send still saves). */
+  const recheckRecommendation = async () => {
+    const settings = chatController.snapshot().settings;
+    if (!settings || recommendationChecking) return;
+    const team = roleSettingsAsV3(settings);
+    const missing = team.roles.filter(role => !hasUsableModel(role.runtime, role.modelSelector));
+    if (!missing.length) { setRecommendation(null); return; }
+    // An agent such a role needs is off: nothing to conclude until it is back (the window says connect).
+    if (missing.some(role => connectedOf(providerConnections, role.runtime) === false)) return;
+    setRecommendationChecking(true);
+    // Read the lists again rather than a remembered one: that is what "Try again" means.
+    try { setRecommendation((await recommendTeam(team, true)) ? null : "none"); }
+    catch { setRecommendation("failed"); }
+    finally { setRecommendationChecking(false); }
+  };
+  // A provider back (reconnected, or its sign-in rechecked): a failed or empty check runs again by itself.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on a changed connection only
+  useEffect(() => { if (recommendation !== null) void recheckRecommendation(); }, [providerConnections]);
   /** The first task's separate yes, for the permissions now shown (Q9). */
   const firstSetupAgreed = setupConfirmed && firstPermissions !== null && firstPermissions.projectId === snapshot.project?.id;
   const createChat = async () => {
@@ -745,6 +784,15 @@ function M5WorkbenchReady({ bridge }: { bridge: SupportedM5Bridge }) {
   const activeTab = snapshot.activePath
     ? snapshot.tabs.find((tab) => tab.path === snapshot.activePath) ?? null
     : null;
+  /** Settings › agents, on that agent's connection. */
+  const revealConnection = (provider: "codex" | "claude") => { setConnectionReveal({ provider, sequence: ++revealSequence.current }); setPreferencesSection("agents"); setPreferencesOpen(true); };
+  // What keeps the new task from starting: an agent to connect, then a model to pick.
+  const startTeam = chat.settings ? roleSettingsAsV3(chat.settings) : null;
+  const startCheck = startTeam ? newTaskStartCheck(startTeam.roles, providerConnections, role => hasUsableModel(role.runtime, role.modelSelector), recommendationMissing) : null;
+  // A role the pre-run check refused because its agent is not connected in the app.
+  const offAgent = chat.noticeKey === "m5.agentNotice.blocked" && chat.noticeContext?.reason === "providerDisconnected" ? chat.noticeContext : null;
+  const connectForNewTask = () => { const runtime = startCheck?.notConnected?.runtimes[0]; if (!runtime) return; setNewChatOpen(false); revealConnection(loginProviderOf(runtime)); };
+  const startRoleNames = (roleIds: readonly string[]) => roleIds.map(roleId => roleLabel(roleId, startTeam?.roleDefinitions ?? [], t)).join(", ");
   const openRoleSettings = (fromNewChat = false) => {
     if (!admissionReady || !projectDataReady || settingsOpen || chat.preparing || chat.switching) return;
     setAppDefaultsOutcome(null);
@@ -1003,9 +1051,14 @@ function M5WorkbenchReady({ bridge }: { bridge: SupportedM5Bridge }) {
           : null].filter(error => error !== null)}
         // One place per sentence: a notice an open dialog or the admission
         // banner already says is not repeated as a toast (D4⑥).
-        notice={chat.notice && !newChatOpen && !settingsOpen ? { text: formatChatNotice(chat, lang), tone: chatNoticeTone(chat.noticeKey), action: chatConnectionTarget(chat) ? <button type="button" className="m5-secondary" disabled={!admissionReady} onClick={() => {
+        notice={chat.notice && !newChatOpen && !settingsOpen ? { text: formatChatNotice(chat, lang), tone: chatNoticeTone(chat.noticeKey), action: offAgent
+          // Not connected in the app: connect first; once it is, start that role again (the person's click, never by itself).
+          ? connectedOf(providerConnections, offAgent.runtime) === true
+            ? <button type="button" className="m5-secondary m5-notice-retry-start" disabled={!admissionReady || chat.switching} onClick={() => void chatController.startAgent(offAgent.roleId, lang)}>{t("m5.agentNotice.retryStart")}</button>
+            : <button type="button" className="m5-secondary m5-notice-connect" disabled={!admissionReady} onClick={() => revealConnection(loginProviderOf(offAgent.runtime))}>{t("m5.newTask.connect")}</button>
+          : chatConnectionTarget(chat) ? <button type="button" className="m5-secondary" disabled={!admissionReady} onClick={() => {
         const provider = chatConnectionTarget(chat);
-        if (provider) { setConnectionReveal(current => ({ provider, sequence: (current?.sequence ?? 0) + 1 })); setPreferencesSection("agents"); setPreferencesOpen(true); }
+        if (provider) revealConnection(provider);
       }}>{t("m5.setup.openConnection", { name: chatConnectionTarget(chat) === "codex" ? "Codex" : "Claude Code" })}</button> : undefined }
         : snapshot.notice && !(admission !== "ready" && snapshot.noticeKey === "m5.editorNotice.preparing") ? { text: snapshot.noticeKey ? t(snapshot.noticeKey) : snapshot.notice }
         : discardedWorkspaceNotice && !snapshot.project ? { text: t("m5.discard.done") } : null} />
@@ -1048,10 +1101,13 @@ function M5WorkbenchReady({ bridge }: { bridge: SupportedM5Bridge }) {
             control={<button type="button" className="m5-btn-danger" disabled={!canRemove} onClick={() => { setPreferencesOpen(false); projectRemoval(managedProject); }}>{t("m5.catalog.remove")}</button>} />
         </SettingsGroup>
       </> : <ProjectCatalog management ready={admissionReady && preferencesOpen && preferencesSection === "project"} refreshKey={catalogRevision} controller={controller} disabled={!admissionReady} onManage={setManagedProject} />} restartLocked={updatePreparing} open={preferencesOpen} section={preferencesSection} onSection={section => { if (section !== preferencesSection) navigatePreferences(() => {
+        // Moving through settings by hand ends a "Connect in Settings" request too.
+        setConnectionReveal(undefined);
         // Like Orca's per-repository page: with a project open, its settings come first.
         if (section === "project" && !managedProject && snapshot.project) setManagedProject({ projectId: snapshot.project.id, canonicalPath: snapshot.project.root });
         setPreferencesSection(section); setAppDefaultsOpen(section === "roles"); }); }} onClose={() => navigatePreferences(() => { setPreferencesOpen(false); setPreferencesSection("general"); setAppDefaultsOpen(false); setManagedProject(null); })}
-        rolesEditor={appDefaultsOpen && <AppRoleDefaultsEditor activeChat={chat.activeChat} navigationGuard={roleNavigation} disabled={!admissionReady} onClose={() => { setAppDefaultsOpen(false); setPreferencesSection("general"); }} />}
+        rolesEditor={appDefaultsOpen && <AppRoleDefaultsEditor activeChat={chat.activeChat} navigationGuard={roleNavigation} disabled={!admissionReady} onClose={() => { setAppDefaultsOpen(false); setPreferencesSection("general"); }}
+          onConnect={runtime => { setAppDefaultsOpen(false); revealConnection(loginProviderOf(runtime)); }} />}
         disabled={!admissionReady || !window.m5Projects} onRoles={() => setAppDefaultsOpen(true)}>
         <ProviderLogin settingsPage disabled={!admissionReady} returning={hasSavedProjects === true} reveal={connectionReveal}
           // A failing agent: move its roles to another one in the open project team, or in the app defaults (ADE U5).
@@ -1071,7 +1127,7 @@ function M5WorkbenchReady({ bridge }: { bridge: SupportedM5Bridge }) {
       </div>}
       {!snapshot.project && (hasSavedProjects === null || resumingProject) && <section className="m5-start-pending" role="status" aria-busy="true"><span className="m5-skeleton-line" />{resumingProject && <p>{t("m5.start.resuming")}</p>}</section>}
       {!snapshot.project && hasSavedProjects === false && !resumingProject && <FirstRunChecklist ready={admissionReady} disabled={!admissionReady || !controller.canLeaveProject() || snapshot.selectionBlocked} onChoose={() => void addProject()}
-        onConnect={provider => { setConnectionReveal(current => ({ provider, sequence: (current?.sequence ?? 0) + 1 })); setPreferencesSection("agents"); setPreferencesOpen(true); }} />}
+        onConnect={revealConnection} />}
       <GitSelectionView disabled={leavingProject || settingsOpen || leaveError} />
 
       {snapshot.project && !projectDataReady && <section className="m5-notice" role="status">
@@ -1089,13 +1145,19 @@ function M5WorkbenchReady({ bridge }: { bridge: SupportedM5Bridge }) {
         <dialog ref={newChatDialogRef} className="m5-new-chat-dialog" aria-labelledby="m5-new-chat-heading" onCancel={event => { event.preventDefault(); if (!chat.preparing && !chat.switching) setNewChatOpen(false); }} onClose={() => { if (!settingsOpen) { controller.revealChatList(); requestAnimationFrame(() => newChatButtonRef.current?.focus()); } }}>
         {/* ADE U3: goal → where it starts → the team → (first task) what the team may do; one action, Send, at the bottom. */}
         <header><div><p className="m5-eyebrow">{snapshot.project.name}</p><h2 id="m5-new-chat-heading">{t("m5.navigation.newChat")}</h2></div><button type="button" className="m5-btn-quiet m5-dialog-close" aria-label={t("m5.editor.cancel")} title={t("m5.editor.cancel")} disabled={chat.preparing || chat.switching} onClick={() => setNewChatOpen(false)}>×</button></header>
-        <form className="m5-new-chat-form" onKeyDown={submitChatShortcut} onSubmit={(event) => { event.preventDefault(); if (admissionReady && projectDataReady && goal.trim() && !chat.preparing && !chat.switching && !chat.preparationApiUnavailable && !(snapshot.workspace && !controller.canLeaveProject()) && (chat.chats.length > 0 || firstSetupAgreed) && !(recommendationMissing && unselectedRoles.length > 0)) void createChat(); }}>
+        <form className="m5-new-chat-form" onKeyDown={submitChatShortcut} onSubmit={(event) => { event.preventDefault(); if (admissionReady && projectDataReady && goal.trim() && !chat.preparing && !chat.switching && !chat.preparationApiUnavailable && !(snapshot.workspace && !controller.canLeaveProject()) && (chat.chats.length > 0 || firstSetupAgreed) && !startCheck?.blocked) void createChat(); }}>
           <div className="m5-dialog-body">
             <label className="m5-new-task-goal"><span>{t("m5.newTask.goalLabel")}</span>
               <input ref={goalInputRef} aria-label={t("m5.navigation.goal")} value={goal} onChange={(event) => setGoal(event.target.value)} placeholder={t("m5.navigation.goalPlaceholder")} disabled={!admissionReady || chat.preparing} /></label>
             {chat.error && <p role="alert" className="m5-error">{t(chat.error.messageKey)}</p>}
             {chat.notice && <p role="status" className="m5-notice">{formatChatNotice(chat, lang)}</p>}
-            {unselectedRoles.length > 0 && <p className={`m5-team-unselected m5-banner ${recommendationMissing ? "m5-banner-attention" : ""}`.trim()} role="status">{t(recommendationMissing ? "m5.firstChat.unselectedModels" : "m5.firstChat.recommendedModels", { roles: unselectedRoles.join(", ") })}</p>}
+            {startCheck?.notConnected && (startCheck.notConnected.blocking || startCheck.notConnected.coordinator) && <div className="m5-new-task-connect m5-banner m5-banner-attention" role="alert">
+              <p>{t(startCheck.notConnected.blocking ? "m5.newTask.notConnected" : "m5.newTask.coordinatorNotConnected", { names: startCheck.notConnected.runtimes.map(runtimeName).join(", "), roles: startRoleNames(startCheck.notConnected.roleIds) })}</p>
+              <button type="button" className="m5-secondary" disabled={!admissionReady} onClick={connectForNewTask}>{t("m5.newTask.connect")}</button></div>}
+            {startCheck?.modelMissing && (recommendation === "failed" && startCheck.modelMissing.blocking
+              ? <div className="m5-team-unselected m5-new-task-recommend-failed m5-banner m5-banner-attention" role="alert"><p>{t("m5.firstChat.recommendationFailed", { roles: startRoleNames(startCheck.modelMissing.roleIds) })}</p>
+                <button type="button" className="m5-secondary" disabled={!admissionReady || recommendationChecking} onClick={() => void recheckRecommendation()}>{t(recommendationChecking ? "m5.roles.busy" : "m5.roles.models.retry")}</button></div>
+              : <p className={`m5-team-unselected m5-banner ${startCheck.modelMissing.blocking ? "m5-banner-attention" : ""}`.trim()} role="status">{t(startCheck.modelMissing.blocking ? "m5.firstChat.unselectedModels" : "m5.firstChat.recommendedModels", { roles: startRoleNames(startCheck.modelMissing.roleIds) })}</p>)}
             <section className="m5-new-task-start" aria-label={t("m5.newTask.startPoint")}>
               <strong>{t("m5.newTask.startPoint")}</strong>
               <p className="m5-first-chat-note">{sourceChanges?.applies
@@ -1105,11 +1167,13 @@ function M5WorkbenchReady({ bridge }: { bridge: SupportedM5Bridge }) {
             </section>
             <section className="m5-new-task-team" aria-labelledby="m5-new-task-team-heading">
               <div className="m5-new-task-team-head"><strong id="m5-new-task-team-heading">{t("m5.newTask.team")}</strong><span className="m5-settings-intro">{t("m5.newTask.teamHelp")}</span>
-                <button type="button" className="m5-btn-quiet" aria-label={t("m5.firstChat.editTeam")} title={t("m5.firstChat.editTeamHelp")} disabled={!admissionReady || !projectDataReady || chat.preparing || chat.switching} onClick={() => openRoleSettings(true)}>{t("m5.newTask.changeTeam")}</button></div>
+                <button type="button" className="m5-btn-quiet" aria-label={t("m5.firstChat.editTeam")} title={t("m5.firstChat.editTeamHelp")} disabled={!admissionReady || !projectDataReady || chat.preparing || chat.switching} onClick={() => openRoleSettings(true)}>{t("m5.newTask.changeTeam")}</button>
+                {startCheck?.notConnected && !startCheck.notConnected.blocking && !startCheck.notConnected.coordinator && <button type="button" className="m5-btn-quiet m5-new-task-member-connect" disabled={!admissionReady} title={t("m5.newTask.notConnectedMembers", { names: startCheck.notConnected.runtimes.map(runtimeName).join(", "), roles: startRoleNames(startCheck.notConnected.roleIds) })} onClick={connectForNewTask}>{t("m5.newTask.connect")}</button>}</div>
               {chat.settings && <ul className="m5-new-chat-team">{roleSettingsAsV3(chat.settings).roles.map(role => <li key={role.roleId} className="m5-role-chip" style={{ "--role-color": `var(--role-${roleColorIndex(role.roleId)})` } as CSSProperties}>
                 <span className="m5-role-chip-mark" aria-hidden="true">{roleInitial(roleLabel(role.roleId, roleSettingsAsV3(chat.settings!).roleDefinitions, t))}</span>
                 <span>{roleLabel(role.roleId, roleSettingsAsV3(chat.settings!).roleDefinitions, t)} · {role.runtime === "codex" ? "Codex" : "Claude Code"}</span>
-                <small>{hasUsableModel(role.runtime, role.modelSelector) ? modelLabel(role.runtime, role.modelSelector) : t("m5.roles.unselectedModel")}{role.reasoningEffort ? ` · ${role.reasoningEffort}` : ""}</small></li>)}</ul>}
+                <small>{hasUsableModel(role.runtime, role.modelSelector) ? modelLabel(role.runtime, role.modelSelector) : t("m5.roles.unselectedModel")}{role.reasoningEffort ? ` · ${role.reasoningEffort}` : ""}</small>
+                {startCheck?.notConnected?.roleIds.includes(role.roleId) && <small className="m5-role-chip-off">{t("m5.connection.off")}</small>}</li>)}</ul>}
             </section>
             {chat.chats.length === 0 && <section className="m5-first-chat-setup" aria-labelledby="m5-first-chat-setup-heading">
               <h3 id="m5-first-chat-setup-heading">{t("m5.firstChat.setup.title")}</h3>
@@ -1123,7 +1187,7 @@ function M5WorkbenchReady({ bridge }: { bridge: SupportedM5Bridge }) {
           <footer className="m5-dialog-footer">
             <span className="m5-settings-intro">{t("m5.newTask.costNote")}</span>
             <button type="button" className="m5-btn-quiet" disabled={chat.preparing || chat.switching} onClick={() => setNewChatOpen(false)}>{t("m5.editor.cancel")}</button>
-            <button type="submit" title={t("m5.chat.sendShortcut")} aria-keyshortcuts="Enter Meta+Enter Control+Enter" disabled={!admissionReady || !projectDataReady || !goal.trim() || chat.preparing || chat.preparationApiUnavailable || chat.switching || Boolean(snapshot.workspace && !controller.canLeaveProject()) || (chat.chats.length === 0 && !firstSetupAgreed) || (recommendationMissing && unselectedRoles.length > 0)}>{t("m5.chat.coordinatorSend")}</button>
+            <button type="submit" title={t("m5.chat.sendShortcut")} aria-keyshortcuts="Enter Meta+Enter Control+Enter" disabled={!admissionReady || !projectDataReady || !goal.trim() || chat.preparing || chat.preparationApiUnavailable || chat.switching || Boolean(snapshot.workspace && !controller.canLeaveProject()) || (chat.chats.length === 0 && !firstSetupAgreed) || Boolean(startCheck?.blocked)}>{t("m5.chat.coordinatorSend")}</button>
           </footer>
         </form>
         </dialog>
@@ -1135,7 +1199,7 @@ function M5WorkbenchReady({ bridge }: { bridge: SupportedM5Bridge }) {
         {chat.error && <section className="m5-error" role="alert"><strong>{t(chat.error.messageKey)}</strong><details><summary>{t("m5.feedback.details")}</summary><pre>{chat.error.detail}</pre></details></section>}
         {appDefaultsOutcome === "both" && <p role="status">{t("m5.roles.appDefaultsAlsoSaved")}</p>}
         {appDefaultsOutcome === "projectOnly" && <p role="alert">{t("m5.roles.appDefaultsNotSaved")}</p>}
-      </>} onAppDefaultsResult={outcome => setAppDefaultsOutcome(outcome === "none" ? null : outcome)} knownRoleIds={chat.chats.flatMap(item => item.roleSnapshots.map(role => role.roleId))} onSave={(roles, roleDefinitions) => chatController.updateSettings(roles, roleDefinitions)} onReload={() => chatController.reloadSettings()} onClose={closeRoleSettings} returnToDraft={returnToNewChat} projectName={snapshot.project?.name ?? chat.settings.projectId} activeTasks={chat.chats.filter(item => teamWorking(item.state)).length} />}
+      </>} onAppDefaultsResult={outcome => setAppDefaultsOutcome(outcome === "none" ? null : outcome)} knownRoleIds={chat.chats.flatMap(item => item.roleSnapshots.map(role => role.roleId))} onSave={(roles, roleDefinitions) => chatController.updateSettings(roles, roleDefinitions)} onReload={() => chatController.reloadSettings()} onClose={closeRoleSettings} onConnect={runtime => { setSettingsOpen(false); setReturnToNewChat(false); revealConnection(loginProviderOf(runtime)); }} returnToDraft={returnToNewChat} projectName={snapshot.project?.name ?? chat.settings.projectId} activeTasks={chat.chats.filter(item => teamWorking(item.state)).length} />}
 
       {snapshot.project && <TaskLayout band={layoutBandNow} rightTab={rightTab} onRightTab={selectRightTab} rightCollapsed={rightCollapsed} previewCovered={previewCovered}
         approvalNotice={approvalCovered({ waiting: approvalWaitingNow, sheetOpen, drawerOpen: bandUsesDrawer(layoutBandNow) && drawerOpen })

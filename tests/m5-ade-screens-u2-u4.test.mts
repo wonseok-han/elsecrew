@@ -145,11 +145,12 @@ test("U4: settings pages are built from groups and setting rows only", () => {
 });
 
 test("rule: a button says only the action, never the name already on its row", () => {
-  for (const [key, value] of [["m5.start.connectAction", "연결하기"], ["m5.newTask.changeTeam", "바꾸기"], ["m5.home.continueAction", "이어서 하기"]] as const) {
+  // The first run's button only opens Settings on that agent: it says so (PR #30, connection report).
+  for (const [key, value] of [["m5.start.connectInSettings", "설정에서 연결"], ["m5.newTask.changeTeam", "바꾸기"], ["m5.home.continueAction", "이어서 하기"]] as const) {
     assert.equal(ko[key], value, key);
   }
   for (const dict of [ko, en]) {
-    assert.doesNotMatch(dict["m5.start.connectAction"], /Codex|Claude/);
+    assert.doesNotMatch(dict["m5.start.connectInSettings"], /Codex|Claude/);
     assert.match(dict["m5.start.connectNamed"], /\{name\}/, "the name goes to the screen reader label instead");
   }
 });

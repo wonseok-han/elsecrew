@@ -1769,6 +1769,14 @@ button { font-weight: 500; transition: background-color 120ms, border-color 120m
 .m5-role-editor small { color: var(--text-tertiary); font-size: var(--text-xs); line-height: 1.5; }
 .m5-role-editor .m5-error { padding: var(--space-2) var(--space-3); border-radius: var(--radius-m); background: var(--status-danger-bg); color: var(--status-danger-text); font-size: var(--text-s); }
 .m5-role-warning { padding: var(--space-2) var(--space-3); border-radius: var(--radius-m); background: var(--status-attention-bg); color: var(--status-attention-text); font-size: var(--text-s); }
+/* The model field's state: waiting for a connection, loading, failed or empty (ready shows nothing). */
+.m5-role-editor .m5-role-models { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-m); background: var(--bg-raised); color: var(--text-primary); font-size: var(--text-s); }
+.m5-role-editor .m5-role-models[hidden] { display: none; }
+.m5-role-editor .m5-role-models p { flex: 1 1 240px; margin: 0; line-height: 1.5; }
+.m5-role-editor .m5-role-models[data-state="notConnected"] { background: var(--status-attention-bg); }
+.m5-role-editor .m5-role-models[data-state="failed"] { background: var(--status-danger-bg); color: var(--status-danger-text); }
+.m5-role-editor .m5-role-models details { flex-basis: 100%; }
+.m5-role-editor .m5-role-models pre { margin: var(--space-1) 0 0; overflow: auto; white-space: pre-wrap; color: var(--text-primary); }
 .m5-role-permissions { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); margin: 0; padding: 0; border: 0; }
 .m5-role-permissions legend { margin-bottom: var(--space-1); padding: 0; color: var(--text-secondary); font-size: var(--text-s); }
 .m5-role-permissions label { display: flex; align-items: flex-start; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--line-default); border-radius: var(--radius-m); cursor: pointer; }
@@ -1955,6 +1963,7 @@ button { font-weight: 500; transition: background-color 120ms, border-color 120m
 .m5-workbench .m5-new-chat-team .m5-role-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 2px 10px 2px 4px; border-radius: var(--radius-pill); background: var(--bg-sunken); font-size: var(--text-s); }
 .m5-workbench .m5-role-chip-mark { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; font-size: 10px; font-weight: var(--weight-bold); color: var(--role-color); background: color-mix(in srgb, var(--role-color) var(--role-tint), var(--bg-sunken)); }
 .m5-workbench .m5-new-chat-team .m5-role-chip small { margin: 0; color: var(--text-secondary); font-size: var(--text-xs); }
+.m5-workbench .m5-new-chat-team .m5-role-chip small.m5-role-chip-off { color: var(--status-attention-text); }
 .m5-workbench dialog.m5-new-chat-dialog .m5-first-chat-setup { margin: 0; padding: var(--space-4); border: 0; border-radius: var(--radius-l); background: var(--bg-pane); }
 .m5-workbench dialog.m5-new-chat-dialog .m5-first-chat-setup > h3 { margin: 0 0 4px; font-size: var(--text-m); }
 .m5-workbench dialog.m5-new-chat-dialog .m5-first-chat-setup .m5-project-permissions { margin: var(--space-3) 0 0; }
@@ -1965,6 +1974,10 @@ button { font-weight: 500; transition: background-color 120ms, border-color 120m
 .m5-workbench .m5-dialog-footer > .m5-settings-intro { flex: 1; margin: 0; color: var(--text-secondary); font-size: var(--text-s); }
 .m5-workbench .m5-dialog-footer > button[type="submit"] { min-width: 88px; }
 .m5-workbench dialog.m5-new-chat-dialog .m5-team-unselected { margin: 0; border: 0; }
+.m5-workbench dialog.m5-new-chat-dialog .m5-new-task-connect { align-items: center; margin: 0; padding: var(--space-2) var(--space-3); font-size: var(--text-s); }
+.m5-workbench dialog.m5-new-chat-dialog .m5-new-task-connect p { flex: 1; margin: 0; line-height: 1.5; }
+.m5-workbench dialog.m5-new-chat-dialog .m5-new-task-recommend-failed { align-items: center; padding: var(--space-2) var(--space-3); }
+.m5-workbench dialog.m5-new-chat-dialog .m5-new-task-recommend-failed p { flex: 1; margin: 0; }
 .m5-workbench .m5-first-run > .m5-settings-intro { margin: 0 var(--space-1); color: var(--text-secondary); font-size: var(--text-s); }
 /* In the new-task window the permission rows are compact: the confirm sits in view with Send. */
 .m5-workbench dialog.m5-new-chat-dialog .m5-project-permissions { margin: var(--space-3) 0 0; padding: 0; border: 0; border-radius: 0; background: transparent; }
@@ -2004,6 +2017,9 @@ button { font-weight: 500; transition: background-color 120ms, border-color 120m
 .m5-workbench .m5-connection-heading > strong { font-size: var(--text-l); }
 .m5-workbench .m5-connection-heading > small { color: var(--text-secondary); font-size: var(--text-xs); }
 .m5-workbench .m5-connection-heading > .m5-connection-toggle { margin-left: auto; }
+/* The card asked for from "Connect in Settings": outlined, with its Connect button and one line on what it does. */
+.m5-workbench .m5-provider-login.m5-provider-login-revealed { box-shadow: 0 0 0 2px var(--status-attention-text); }
+.m5-workbench .m5-connection-reveal-help { margin: var(--space-2) 0 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius-m); background: var(--status-attention-bg); color: var(--text-primary); font-size: var(--text-s); }
 .m5-workbench .m5-connection-state { margin: var(--space-1) 0 var(--space-3); color: var(--text-secondary); font-size: var(--text-s); line-height: 1.5; }
 .m5-workbench .m5-connection-help { display: block; margin: 0 0 var(--space-3); color: var(--text-secondary); font-size: var(--text-s); line-height: 1.6; }
 .m5-workbench .m5-connection-error { justify-content: space-between; align-items: center; margin: 0 0 var(--space-3); font-size: var(--text-s); }

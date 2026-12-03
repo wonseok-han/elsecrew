@@ -655,3 +655,47 @@ test("coordinator sends saved followup once, receives durable reply, and never f
   assert.equal(controller.snapshot().messages.at(-1)?.text, "another question");
   controller.dispose();
 });
+
+// PR #30 QA F3: a role whose agent is not connected in the app is refused by
+// the engine's pre-run check. The screen says so with the way to connect (not
+// "this model cannot run"), asks the engine nothing, and starts once connected.
+async function withConnections<T>(read: () => { codex: boolean; "claude-code": boolean }, body: () => Promise<T>): Promise<T> {
+  const scope = globalThis as unknown as { window?: unknown };
+  const previous = scope.window;
+  scope.window = { m5Projects: { request: async (input: { action: string }) => ({ schemaVersion: 1, action: input.action, connections: read() }) } };
+  try { return await body(); } finally { if (previous === undefined) delete scope.window; else scope.window = previous; }
+}
+
+test("QA F3: an agent not connected in the app is named with a way to connect, before any pre-run check", async () => {
+  const { chatConnectionTarget, formatChatNotice } = await import("../src/m5/chat-notice.ts");
+  const bridge = new AgentBridge(); const controller = await open(bridge);
+  let checks = 0; const ask = bridge.getAgentCapabilities.bind(bridge);
+  bridge.getAgentCapabilities = async () => { checks++; return ask(); };
+  let connections = { codex: true, "claude-code": false };
+  await withConnections(() => connections, async () => {
+    await controller.startAgent("coding");
+    const shown = controller.snapshot();
+    assert.equal(checks, 0); assert.equal(bridge.starts.length, 0); assert.equal(shown.error, null); assert.equal(shown.agentStartingRoleId, null);
+    assert.equal(shown.noticeContext?.reason, "providerDisconnected");
+    assert.equal(chatConnectionTarget(shown), "claude");
+    assert.match(formatChatNotice(shown, "ko"), /앱에서 연결하지 않아/);
+    assert.match(formatChatNotice(shown, "en"), /isn't connected in the app/);
+    // Connected afterwards: the same role starts on the person's next try, with the task's history intact.
+    connections = { codex: true, "claude-code": true };
+    await controller.startAgent("coding");
+    assert.equal(checks, 1); assert.equal(bridge.starts.length, 1);
+    assert.deepEqual(controller.snapshot().messages.map(entry => entry.text), ["durable goal"]);
+  });
+  controller.dispose();
+});
+
+test("QA F3: disconnected while the pre-run check runs gives the same answer, not a failed run", async () => {
+  const bridge = new AgentBridge(); const controller = await open(bridge);
+  let connections = { codex: true, "claude-code": true };
+  bridge.getAgentCapabilities = async () => { connections = { codex: true, "claude-code": false }; throw new Error("requestBlocked: connect the provider in settings before using it"); };
+  await withConnections(() => connections, async () => { await controller.startAgent("coding"); });
+  assert.equal(controller.snapshot().error, null);
+  assert.equal(controller.snapshot().noticeContext?.reason, "providerDisconnected");
+  assert.equal(bridge.starts.length, 0);
+  controller.dispose();
+});

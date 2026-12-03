@@ -1,10 +1,10 @@
 // First run checklist (ADE U2, DESIGN D11): three steps, each with its own
 // button and the agents' connection shown where the person acts on it. Only
 // the step to do now carries the action color.
-import { useEffect, useState } from "react";
 import { useI18n } from "../i18n.tsx";
 import { firstRunStep } from "./first-run-step.ts";
-import { CONNECTIONS_CHANGED, PROVIDER_AUTH_CHANGED, readConnections, type Connections } from "./provider-connections.ts";
+import type { Connections } from "./provider-connections.ts";
+import { useProviderConnections } from "./use-provider-connections.ts";
 
 export type FirstRunProvider = "codex" | "claude";
 const AGENTS: readonly { login: FirstRunProvider; key: keyof Connections; name: string }[] = [
@@ -12,19 +12,10 @@ const AGENTS: readonly { login: FirstRunProvider; key: keyof Connections; name: 
   { login: "claude", key: "claude-code", name: "Claude Code" },
 ];
 
-/** The agents' connections, followed as they change; null until first read. */
+/** The agents' connections, followed as they change; null until read (or unreadable). */
 function useConnections(enabled: boolean): Connections | null {
-  const [connections, setConnections] = useState<Connections | null>(null);
-  useEffect(() => {
-    if (!enabled) return;
-    let active = true;
-    const read = () => { void readConnections().then(value => { if (active) setConnections(value); }, () => undefined); };
-    read();
-    window.addEventListener(CONNECTIONS_CHANGED, read);
-    window.addEventListener(PROVIDER_AUTH_CHANGED, read);
-    return () => { active = false; window.removeEventListener(CONNECTIONS_CHANGED, read); window.removeEventListener(PROVIDER_AUTH_CHANGED, read); };
-  }, [enabled]);
-  return connections;
+  const [connections] = useProviderConnections(enabled);
+  return connections === "unavailable" ? null : connections;
 }
 
 export function FirstRunChecklist({ disabled, ready, onChoose, onConnect }: { disabled: boolean; ready: boolean; onChoose: () => void; onConnect: (provider: FirstRunProvider) => void }) {
@@ -50,7 +41,7 @@ export function FirstRunChecklist({ disabled, ready, onChoose, onConnect }: { di
               return <li key={agent.login} data-provider={agent.login}>
                 <strong>{agent.name}</strong>
                 <span className={`m5-badge ${connected ? "m5-badge-done" : ""}`.trim()}>{connections === null ? t("m5.start.checking") : connected ? t("m5.login.connected") : t("m5.connection.off")}</span>
-                {!connected && <button type="button" className={step === 1 && firstMissing === agent.login ? "m5-btn-primary" : "m5-secondary"} disabled={!ready} aria-label={t("m5.start.connectNamed", { name: agent.name })} onClick={() => onConnect(agent.login)}>{t("m5.start.connectAction")}</button>}
+                {!connected && <button type="button" className={step === 1 && firstMissing === agent.login ? "m5-btn-primary" : "m5-secondary"} disabled={!ready} aria-label={t("m5.start.connectNamed", { name: agent.name })} onClick={() => onConnect(agent.login)}>{t("m5.start.connectInSettings")}</button>}
               </li>;
             })}
           </ul>
