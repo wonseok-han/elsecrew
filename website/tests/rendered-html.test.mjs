@@ -55,8 +55,3 @@ test("keeps section navigation available while scrolling", async () => {
   assert.match(css, /scroll-padding-top:\s*98px/);
   assert.doesNotMatch(css, /@media \(max-width: 980px\)[\s\S]*?nav\s*\{[^}]*display:\s*none/);
 });
-
-// [CI 시험] 일부러 실패시키는 시험. PR #31 안에서만 쓰고 바로 되돌린다. 머지하지 않는다.
-test("CI trial: intentional failure (revert before merge)", () => {
-  assert.fail("의도된 실패: CI gate가 website=failure로 실패하는지 확인");
-});
