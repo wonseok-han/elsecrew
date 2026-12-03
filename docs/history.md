@@ -2,6 +2,16 @@
 
 최신 macOS visible combined 측정(2026-11-10, HEAD1ebf8383)은 유휴441.58MiB만400MiB 기준을 초과했다. 최대746.36MiB·잔류증분33.34MiB·입력29.7ms·main/renderer long-task35.653/55ms는 이번 단회에서 기준 이내다. 진단 FAIL이며 전체G6/10회 반복 통과는 아니다. 시험 앱/임시 프로젝트는 정리했다. 유휴 예산은 사용자 승인으로512MiB로 변경했으며 과거 FAIL은 보존한다. Windows 후보076e23a0 추가CI 승인·실제 재검증 및 최종 통합·출시 검증이 남는다.
 
+### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — CI 판정 잡 이름 분리(독립 검토 반영, PR #31)
+PR #31(head 74833d1e) 독립 검토 PASS 뒤 보완 지시. 상세는 `docs/proposals/CI-TRIGGER-DESIGN.md` §0.2·§3.2·§3.4·§5·§10.
+
+- **74833d1e 이후 1차 실행 결과(앞 엔트리에 못 적은 것)**: 47043501086(초안 push, 74833d1e) 무거운 잡 skipped·`CI gate` 초안 failure. 47043536025(ready, 74833d1e) 7잡 모두 success(storage-b 15분 25초 최장)·`CI gate` success·`CLEAN`, 같은 SHA의 초안 failure보다 최신 suite가 판정에 쓰임. 1차 합계 실행 7·잡 기록 40·러너 잡 28.
+- **분리**: 무거운 검사를 재사용 workflow `ci-checks.yml`(`CI checks`, `workflow_call`, main `ci.yml` 잡 정의와 diff 0)로 옮기고, `ci.yml`(`CI`, `pull_request`만, PR concurrency 취소)의 판정 잡 **`CI gate (PR)`**(판정 시점 PR head·초안 재확인), 새 `ci-push.yml`(`CI push`, `main`·`feature/ade` push와 `workflow_dispatch`, concurrency 없음)의 **`CI gate (push)`**(그 실행 SHA의 `checks` 결과만). 한 workflow에 두 gate를 두고 잡 수준 if로 고르면 고르지 않은 gate가 skipped(=성공) 체크로 남아 같은 SHA를 head로 둔 PR의 필수 검사를 채울 수 있어 파일째 나눴다.
+- **필수 검사(적용 전)**: `CI gate (PR)`(Actions 15368) + `GitGuardian Security Checks`(GitGuardian 46505). `CI gate (push)`·`checks / …`는 넣지 않는다. merge_group(merge queue)은 지원 안 함, 쓰려면 별도 트리거·gate.
+- **로컬 검증**: actionlint 1.7.7 오류 0. 두 판정 셸 모의 15경우 기대대로(PR: 초안·최신 아님·실패·취소·판정 시점 초안·API 실패·needs 바뀜·push 이벤트 → 1, 전체 성공 → 0. push: push·dispatch 성공 → 0, 실패·취소·건너뜀·PR 이벤트 → 1), shellcheck 0.
+- **이 커밋 push의 ready 실행**(새 이름 확인)은 이 커밋 뒤라 여기 적을 수 없다. 조정자 보고에 있고 다음 작업자가 PR #31 체크로 확인해 남긴다.
+- **미시험**: T8 `feature/ade`·`main` push(`CI gate (push)`), T9 `workflow_dispatch`, T10 ruleset 판정 — 병합·기본 브랜치 반영·ruleset 승인 전까지.
+
 ### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — CI 트리거 안 2 실시험 (PR #31, `orca/ade-ci-trigger`)
 오너가 안 2 실시험을 승인했다(머지·ruleset·다른 PR 제외). 결과 표 전체는 `docs/proposals/CI-TRIGGER-DESIGN.md` §10.
 
@@ -480,7 +490,7 @@ PR #18 머지(68503092) 뒤 WIP(afaaa370)를 그 위로 옮겨 이어 갔다. �
 - 위저드 6단계: 에이전트 선택 → 진단 → 설치 → 로그인 → 첫 프로젝트 → 졸업식
 - 주요 모듈: 기존 Tauri `src-tauri/src/`, 공용 Rust `crates/elsecrew-{core,protocol,sidecar}`, M5 셸 `electron/`과 작업대 `src/m5/`
 ## 핵심 결정·발견 (고정 — 재조사 방지)
-- **CI 필수 검사와 건너뛴 잡(2026-12-03 확인)**: `main`·`feature/ade`에 브랜치 보호·ruleset이 없어 GitHub가 강제하는 필수 검사가 없다("8개 통과"는 관례). GitHub는 잡 수준 `if`로 건너뛴 잡을 Success로 보고하고, `workflow_dispatch` 실행의 체크는 PR 필수 검사로 인정하지 않는다. 그래서 초안에서 잡을 건너뛰는 설계는 항상 `if: always()` 집계 잡 하나만 필수로 둬야 하며, 회색(skipped) 체크를 통과로 세지 않는다. 설계 `docs/proposals/CI-TRIGGER-DESIGN.md`(아직 제안).
+- **CI 필수 검사와 건너뛴 잡(2026-12-03 확인)**: `main`·`feature/ade`에 브랜치 보호·ruleset이 없어 GitHub가 강제하는 필수 검사가 없다("8개 통과"는 관례). GitHub는 잡 수준 `if`로 건너뛴 잡을 Success로 보고하고, `workflow_dispatch` 실행의 체크는 PR 필수 검사로 인정하지 않는다. 그래서 초안에서 잡을 건너뛰는 설계는 항상 `if: always()` 집계 잡 하나만 필수로 둬야 하며, 회색(skipped) 체크를 통과로 세지 않는다. 필수로 둘 판정 잡은 그 이벤트(pull_request) 전용 workflow에만 둔다 — 한 workflow에서 잡 수준 if로 판정 잡을 고르면 고르지 않은 쪽이 skipped(=성공)로 남는다. 설계 `docs/proposals/CI-TRIGGER-DESIGN.md`(PR #31, 아직 제안·미병합).
 - **시험 안정성 함정(2026-11-27, ADE 안정화 B)**
   - flock은 열린 파일에 붙고, 같은 프로세스가 `pre_exec`(fork→exec)로 띄우는 자식은 exec 전까지 모든 열린 파일을 복사해 쥔다. 잠금 판단 직후 닫아도 자식 쪽 복사본이 잠금을 잠깐 유지한다. 그래서 복구 판단의 잠금(`lock_exclusive`)은 바쁘면 100ms 다시 묻고서야 "살아 있는 주인"으로 본다. 새 잠금 판단을 만들 때도 같은 방식을 쓴다. 실행 경로 전부를 posix_spawn으로 바꾸는 것은 범위가 커서 하지 않았다.
   - 세션 줄 읽기는 큰 줄 자리가 없으면 128KiB 경계에서 멈춘다(`provider_login_io`). 읽기 한 번이 경계를 넘으면 자리 검사를 건너뛴 채 줄이 끝날 수 있었다.
