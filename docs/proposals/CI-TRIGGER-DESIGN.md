@@ -311,10 +311,11 @@ T7·T7b·T10은 일부러 실패·취소를 만드는 시험이라 승인 범위
 
 ### 10.2 2차 시험: 판정 이름 분리 뒤 (`CI gate (PR)`)
 
-검토 반영 커밋 하나만 push한다(PR #31은 ready 상태라 `synchronize`로 전체 CI 한 번). 그 실행은 이 문서가 든 커밋보다 **뒤의 실행이라 이 표에 결과를 적을 수 없다.** 결과(실행 ID, 실제 체크 이름, 잡별 결과, `CI gate (PR)` 결론)는 조정자 보고와 `docs/history.md` 다음 엔트리에 남긴다. 확인할 것:
+| 시험 | 이벤트 | head SHA | 실행 ID | 잡별 결과 | `CI gate (PR)` 결과·메시지 |
+| --- | --- | --- | --- | --- | --- |
+| 분리 첫 실행 | ready PR에 push(`synchronize`) | `2d0d4e32` | 47046877868 (workflow `CI`) | `checks / website` success 51초, `checks / test (macos-latest)` **failure** 68초, `checks / test (windows-latest)` **failure** 170초, `checks / sidecar (macos, storage-a·storage-b·chat·rest)` success(최장 storage-b 1,043초) | **failure**, 4초. `[전체 CI 미통과] 성공하지 않은 잡 checks=failure`. `mergeStateStatus` `UNSTABLE` |
+| 수정 뒤 최종 실행 | ready PR에 push | 이 문서가 든 커밋(최종 head) | 이 커밋 뒤 실행 | 이 커밋보다 뒤의 실행이라 여기 적을 수 없다. 조정자 보고와 `docs/history.md` 다음 엔트리 | |
 
-| 확인 | 기대 |
-| --- | --- |
-| 체크 이름 | `CI gate (PR)` 하나가 판정 잡. 옛 `CI gate`는 새 실행에서 생기지 않음. 무거운 검사는 `checks / …` 꼴 |
-| 판정 | 최신 head이고 ready라 `CI gate (PR)` success |
-| `CI push`·`CI gate (push)` | PR 브랜치 push라 실행되지 않음(T8·T9 미시험) |
+- **test 실패 원인(설계 결함 아님)**: 저장소 시험 `tests/m5-preview-policy.test.mts`의 "the preview's real-app checks say they are macOS only…"가 `.github/workflows/ci.yml`에서 "m5:test:preview-ui … CI에서 돌리지 않는다" 주석을 찾는다. 그 주석이 잡 정의와 함께 `ci-checks.yml`로 옮겨져 실패했다. 시험이 읽는 파일을 `ci-checks.yml`로 바꿨다(로컬 `npm test` 1072/1072). 첫 로컬 검증은 actionlint와 판정 셸만 돌려 이 시험을 놓쳤다.
+- **분리가 의도대로 동작한 증거**: 판정 체크 이름은 `CI gate (PR)`(앱 `github-actions` 15368), 무거운 검사는 `checks / …`로 나왔다. 옛 `CI gate`·`CI gate (push)` 체크는 이 SHA에 생기지 않았다. 안쪽 잡 하나가 실패하자 `checks` 결과가 `failure`가 되고 `CI gate (PR)`가 실패했다. GitGuardian은 success.
+- `CI push`·`CI gate (push)`는 PR 브랜치 push라 실행되지 않았다(기본 브랜치에 그 workflow가 아직 없어 `gh run list --workflow "CI push"`도 찾지 못함). T8·T9 미시험.

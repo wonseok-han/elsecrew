@@ -10,6 +10,7 @@ PR #31(head 74833d1e) 독립 검토 PASS 뒤 보완 지시. 상세는 `docs/prop
 - **필수 검사(적용 전)**: `CI gate (PR)`(Actions 15368) + `GitGuardian Security Checks`(GitGuardian 46505). `CI gate (push)`·`checks / …`는 넣지 않는다. merge_group(merge queue)은 지원 안 함, 쓰려면 별도 트리거·gate.
 - **로컬 검증**: actionlint 1.7.7 오류 0. 두 판정 셸 모의 15경우 기대대로(PR: 초안·최신 아님·실패·취소·판정 시점 초안·API 실패·needs 바뀜·push 이벤트 → 1, 전체 성공 → 0. push: push·dispatch 성공 → 0, 실패·취소·건너뜀·PR 이벤트 → 1), shellcheck 0.
 - **이 커밋 push의 ready 실행**(새 이름 확인)은 이 커밋 뒤라 여기 적을 수 없다. 조정자 보고에 있고 다음 작업자가 PR #31 체크로 확인해 남긴다.
+- **분리 첫 실행 47046877868(2d0d4e32) 실패와 수정**: 판정 체크는 `CI gate (PR)`, 무거운 검사는 `checks / …`로 나왔고 옛 `CI gate`·`CI gate (push)`는 안 생김. 그러나 `checks / test` macOS·Windows가 실패해 `CI gate (PR)`가 `checks=failure`로 실패(정상 동작). 원인: `tests/m5-preview-policy.test.mts`가 `ci.yml`에서 미리보기 "CI에서 돌리지 않는다" 주석을 찾는데 주석이 `ci-checks.yml`로 옮겨짐. 시험이 읽는 파일을 바꿈(로컬 `npm test` 1072/1072). **함정**: workflow 파일을 옮기거나 나눌 때 `tests/`가 workflow 내용을 읽는지 먼저 grep한다. 수정 커밋 push의 실행은 조정자 보고에.
 - **미시험**: T8 `feature/ade`·`main` push(`CI gate (push)`), T9 `workflow_dispatch`, T10 ruleset 판정 — 병합·기본 브랜치 반영·ruleset 승인 전까지.
 
 ### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — CI 트리거 안 2 실시험 (PR #31, `orca/ade-ci-trigger`)

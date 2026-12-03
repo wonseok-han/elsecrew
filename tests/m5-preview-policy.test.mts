@@ -275,5 +275,5 @@ test("the preview's real-app checks say they are macOS only and start without sh
   const check = readFileSync("scripts/m5-preview-default-check.mjs", "utf8");
   assert.match(check, /Elsecrew-win32-\$\{process\.arch\}/);
   assert.match(check, /const onByDefault = process\.platform === "darwin";/);
-  assert.match(readFileSync(".github/workflows/ci.yml", "utf8"), /m5:test:preview-ui[\s\S]{0,400}CI에서[\s\S]{0,40}돌리지 않는다/);
+  assert.match(readFileSync(".github/workflows/ci-checks.yml", "utf8"), /m5:test:preview-ui[\s\S]{0,400}CI에서[\s\S]{0,40}돌리지 않는다/);
 });
