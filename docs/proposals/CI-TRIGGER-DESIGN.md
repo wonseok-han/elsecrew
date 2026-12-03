@@ -167,8 +167,8 @@ concurrency:
 
 ## 6. 적용 절차 (오너 승인 뒤)
 
-1. **승인 범위 확인**: 이 설계, 브랜치 push, 시험용 PR 생성, 시험 중 그 PR의 실행 취소·일부러 실패 커밋, ruleset 생성. PR #30과 다른 작업 공간의 실행은 건드리지 않는다.
-2. **브랜치 push → 초안 PR**(`orca/ade-ci-trigger` → `feature/ade`). `pull_request` 실행은 PR 병합 ref의 workflow를 쓰므로 이 PR 자체가 새 트리거의 시험대가 된다. §8의 T1~T7을 이 PR에서 수행한다.
+1. **승인 범위 확인**: 이 설계, 브랜치 push, 시험용 PR 생성, 시험 중 그 PR의 상태 전환·일부러 실패 커밋, ruleset 생성. PR #30과 다른 작업 공간의 실행은 건드리지 않는다. — 2026-12-03 오너가 2번(시험 PR 안의 시험)까지 승인. 병합·ruleset은 별도 승인.
+2. **브랜치 push → 초안 PR**(`orca/ade-ci-trigger` → `feature/ade`). `pull_request` 실행은 PR 병합 ref의 workflow를 쓰므로 이 PR 자체가 새 트리거의 시험대가 된다. §8의 T1~T7을 이 PR에서 수행한다. — **수행함: PR #31, 결과 §10.** 병합 전에 시험용 실패 커밋 `54e07ecd`와 되돌림 `09ed17d4`는 트리 변화가 없는 한 쌍이다. 기록에서도 빼려면 squash 병합하거나, 병합 전 두 커밋을 빼고 다시 올린다(그때 새 head SHA로 전체 CI를 한 번 더 받는다).
 3. **Ready → 전체 CI 통과 → `feature/ade` 병합.** 병합 push가 새 workflow로 `feature/ade`에서 전체 CI를 도는지 확인(T8).
 4. **`feature/ade` → `main`** 평소 절차. `main` push 실행 확인. 이제 `workflow_dispatch` 버튼이 생긴다(T9).
 5. **ruleset 생성**(오너가 실행 또는 승인). `CI gate`를 내는 workflow가 base에 들어간 뒤에 한다. 먼저 필수로 지정하면 아직 그 잡이 없는 실행에서 "Expected"로 막힌다. 예시(실행하지 않음):
@@ -195,6 +195,8 @@ concurrency:
    ```
 
    - `main`에 strict를 쓰려면 `main`용 ruleset을 따로 만들어 `strict_required_status_checks_policy: true`로 둔다(§3.3).
+   - 필수 이름은 실시험에서 확인한 check run 이름 그대로다: `CI gate`(앱 `github-actions` 15368), `GitGuardian Security Checks`(앱 `gitguardian` 46505). **matrix 잡 이름(`test (macos-latest)`, `sidecar (macos, chat)` 등)이나 `website`는 넣지 않는다.** 초안에서 `website`는 skipped(=성공)로, matrix 잡은 전개되지 않은 이름(`test`, `sidecar (macos, ${{ matrix.shard.name }})`)의 skipped 체크 하나로 보고됐다(§10). 개별 이름을 필수로 두면 `website`는 초안에서 통과로 잡히고 matrix 이름은 "Expected"로 남는다.
+   - 저장소에 Vercel 앱의 check suite가 커밋마다 `queued`로 생긴다(체크 run 없음, PR #31 모든 SHA). 필수로 넣지 않는다.
    - 처음에는 `"enforcement": "evaluate"`로 넣어 판정만 보고(막지 않음) T10을 확인한 뒤 `active`로 바꾸는 것도 방법이다. 단 evaluate 모드는 GitHub 요금제에 따라 쓸 수 없을 수 있다(미확인).
    - required status checks 규칙은 PR 없이 `main`·`feature/ade`에 직접 push하는 것도 막을 수 있다(체크가 없는 새 커밋). 지금은 모두 PR 병합이라 영향 없을 것으로 보이나 T10에서 확인한다.
 6. **관례 갱신**: 조정자·검토자의 "CI 8개 통과" 확인을 "`CI gate` + GitGuardian 통과(필요하면 `CI gate` 로그의 잡별 결과)"로 바꾼다. `docs/history.md` 핵심 결정·발견과 `docs/architecture.md`(채택 시)에 반영하고, 이 문서는 반영 위치를 남긴다.
@@ -203,8 +205,9 @@ concurrency:
 
 순서가 중요하다. **필수 검사를 먼저 풀고 workflow를 되돌린다.** 반대로 하면 `CI gate`를 더 이상 만들지 않는데 필수로 남아 모든 PR이 "Expected"로 막힌다.
 
+0. **지금 상태(2026-12-03)**: ruleset·브랜치 보호는 적용 전이고 변경은 PR #31(머지 전)에만 있다. 이 단계의 롤백은 PR #31을 닫고 브랜치를 지우는 것뿐이다. 다른 PR·`feature/ade`·`main`의 CI는 바뀌지 않았다(pull_request 실행은 각 PR 병합 ref의 workflow를 쓴다).
 1. ruleset을 끄기: `gh api -X PUT repos/wonseok-han/elsecrew/rulesets/<id> -f enforcement=disabled`(삭제보다 되돌리기 쉬움). 적용 전이면 생략.
-2. workflow 되돌리기: 변경 커밋을 `git revert`한 PR을 `feature/ade`→`main`으로. 되돌린 뒤 PR은 다시 체크 8개를 받는다.
+2. workflow 되돌리기: 변경 커밋을 `git revert`한 PR을 `feature/ade`→`main`으로. 되돌린 뒤 PR은 다시 체크 8개를 받는다. 되돌리기 전에 열린 초안 PR이 있으면, 되돌림이 들어간 base와 합쳐진 병합 ref에서 다시 전체 CI가 돈다(초안도 돈다).
 3. 관례를 "8개 통과"로 되돌리고 history에 기록.
 4. 부분 롤백: concurrency만 문제면 그 블록만 지운다(필수 검사 영향 없음). `CI gate`가 잘못 실패하면 1번만 하고(병합은 관례로) 원인을 고친다.
 
@@ -227,9 +230,36 @@ concurrency:
 | T10 | ruleset 적용 뒤 시험 PR | 초안: 병합 불가. Ready·전체 통과 전: `BLOCKED`. `CI gate` success + GitGuardian success: `CLEAN`. 개별 잡이 skipped여도 `CI gate`가 실패면 `BLOCKED` | `mergeStateStatus`, 병합 버튼 |
 | T11 | 회귀: release·진단 workflow | 트리거 불변(파일 변경 없음) | diff |
 
-T7·T7b·T10은 일부러 실패·취소를 만드는 시험이라 승인 범위에 포함해야 한다.
+T7·T7b·T10은 일부러 실패·취소를 만드는 시험이라 승인 범위에 포함해야 한다. 2026-12-03 실시험 결과는 §10.
 
 ## 9. 남은 확인·결정
 
-- 오너 결정: 안 2 채택 여부, 초안에서 `website`도 돌릴지(§2.4), `main` strict 여부(§3.3), ruleset 적용 시점.
-- 미확인(시험으로 확인): 같은 SHA에 push 실행과 PR 실행이 있을 때 어느 suite가 판정되는지, 수동 실행이 PR 판정에 끼치는 영향, 취소된 실행의 알림, GitGuardian이 초안 PR에서도 도는지, required status checks 규칙이 PR 병합 외 push에 주는 영향.
+- 오너 결정 완료(§0.1): 안 2 실시험, 초안에서 `website`도 건너뜀. 남은 결정: PR #31 병합, `main` strict 여부(§3.3), ruleset 적용 시점.
+- 실시험으로 확인함(§10): GitGuardian은 초안·중간 SHA에서도 돈다. 취소된 실행의 `CI gate`는 건너뛰지 않고 failure.
+- 미확인: 같은 SHA에 push 실행과 PR 실행이 있을 때 어느 suite가 판정되는지, 수동 실행이 PR 판정에 끼치는 영향(T9), 취소된 실행의 알림 메일(조회 수단 없음), required status checks 규칙이 PR 병합 외 push에 주는 영향, ruleset 적용 뒤 `mergeStateStatus`(T10).
+
+## 10. 실시험 결과 (2026-12-03, PR #31)
+
+시험 PR: https://github.com/wonseok-han/elsecrew/pull/31 (`orca/ade-ci-trigger` → `feature/ade`, 제목 `[CI 시험]`, 본문에 머지 금지). 브랜치 보호·ruleset 없음 상태. PR #30과 다른 실행은 건드리지 않았다.
+
+| 시험 | 이벤트 | head SHA | 실행 ID | 잡별 결과 | `CI gate` 결과·메시지 |
+| --- | --- | --- | --- | --- | --- |
+| T1 | PR 없이 브랜치 push | `a129d4db` | 없음 | — | — (20초 뒤 `gh run list` 비어 있음) |
+| T2 | 초안 PR 열기(`opened`) | `a129d4db` | 47042799094 | website·test·sidecar skipped(러너 없음) | **failure**, 4초. `[CI 미검증(초안)] 초안(draft) PR이라 전체 CI를 돌리지 않았습니다. 이 커밋은 아직 검증되지 않았습니다. 검증하려면 PR을 'Ready for review'로 바꾸세요.` |
+| T3 | 초안에서 push 2회(약 1초 간격, `291e5bbe` → `ffcd156b`) | `ffcd156b` | 47042886414 | 모두 skipped | **failure**, 2초, 초안 메시지(T2와 같음) |
+| T4·T5 | ready 전환 → 약 30초 뒤(잡 7개 실행 중) 실패 커밋 push | `ffcd156b` | 47042940899 (**cancelled**) | 무거운 잡 7개 모두 cancelled(42~49초 실행 뒤) | **failure**, 5초(`always()`로 취소 뒤에도 돎). `[전체 CI 미통과] 최신 head가 아님(지금 head 54e07ecd…); 성공하지 않은 잡 website=cancelled; test=cancelled; sidecar=cancelled` |
+| T7·T6 | 실패 커밋(`synchronize`) → website 실패 확인 직후 초안 전환 | `54e07ecd` | 47043003332 (**cancelled**) | website **failure**(41초, `not ok 3 - CI trial: intentional failure`), 나머지 6개 cancelled(53~68초 뒤) | **failure**, 4초. `[전체 CI 미통과] 판정 시점에 초안으로 바뀜; 성공하지 않은 잡 website=failure; test=cancelled; sidecar=cancelled` |
+| T6 | 초안 전환(`converted_to_draft`) | `54e07ecd` | 47043187515 | 모두 skipped | **failure**, 6초, 초안 메시지 |
+| T7 되돌림 + T6 다시 ready | 초안에서 되돌림 push → ready | 되돌림 `09ed17d4` 위의 이 문서 갱신 커밋(최종 head) | 이 커밋 뒤 실행 | 이 커밋보다 뒤의 실행이라 여기 적을 수 없다. 결과는 조정자 보고와 `docs/history.md` 다음 엔트리 | |
+| T7b | 수동 취소 | — | — | 승인 범위 밖이라 하지 않음. 대신 T4·T5·T6의 concurrency 취소에서 `CI gate`가 건너뛰지 않고 failure임을 확인 | |
+| T8·T9·T10 | `feature/ade`·`main` push, `workflow_dispatch`, ruleset | — | — | **미시험**(머지·기본 브랜치 반영·저장소 설정 필요) | |
+| T11 | 다른 workflow | — | — | 파일 변경 없음(diff 확인) | |
+
+발견:
+- **연속 push 병합**: 약 1초 간격의 push 2회는 `pull_request` 실행 1개(나중 SHA)로 합쳐졌다. 중간 SHA `291e5bbe`에는 Actions check suite가 없고 GitGuardian만 돌았다. 그래서 concurrency의 "이전 실행 취소"는 T3에서 볼 수 없었고, T4·T5(ready 뒤 새 push)와 T6(초안 전환)에서 확인했다. 중간 SHA는 head가 아니라 필수 검사 판정과 무관하다.
+- **취소된 실행은 통과로 바뀌지 않는다**: 취소된 두 실행 모두 `CI gate`가 `always()`로 4~5초 돌아 failure를 남겼다(skipped 아님). 실행 전체의 결론은 `cancelled`.
+- **판정 시점 재확인이 동작한다**: 이벤트 당시의 SHA·초안 여부가 아니라 판정 시점의 PR 상태로 "최신 head 아님", "초안으로 바뀜"을 잡았다.
+- **비용**: 초안 실행은 ubuntu 잡 1개(2~6초)뿐이고 macOS·Windows 러너는 0. 취소된 두 실행의 무거운 잡은 각각 약 45초·약 65초 돌다 멈췄다.
+- **check 이름**: 초안에서 matrix 잡은 전개되지 않은 이름 하나로 skipped 보고(`test`, `sidecar (macos, ${{ matrix.shard.name }})`), `website`는 `skipping`. ruleset에는 `CI gate`만 넣어야 하는 근거가 하나 더 생겼다(§6-5).
+- **GitGuardian**: 초안·중간 SHA 포함 모든 SHA에서 success.
+- **보호 없음 상태의 판정**: 초안·`CI gate` 실패 상태에서 `mergeStateStatus`는 `UNSTABLE`(막힘 아님). 지금은 GitHub가 병합을 막지 않으므로, ruleset 전까지는 사람이 `CI gate`를 보고 판단해야 한다.

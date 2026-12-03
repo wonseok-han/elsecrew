@@ -2,6 +2,16 @@
 
 최신 macOS visible combined 측정(2026-11-10, HEAD1ebf8383)은 유휴441.58MiB만400MiB 기준을 초과했다. 최대746.36MiB·잔류증분33.34MiB·입력29.7ms·main/renderer long-task35.653/55ms는 이번 단회에서 기준 이내다. 진단 FAIL이며 전체G6/10회 반복 통과는 아니다. 시험 앱/임시 프로젝트는 정리했다. 유휴 예산은 사용자 승인으로512MiB로 변경했으며 과거 FAIL은 보존한다. Windows 후보076e23a0 추가CI 승인·실제 재검증 및 최종 통합·출시 검증이 남는다.
 
+### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — CI 트리거 안 2 실시험 (PR #31, `orca/ade-ci-trigger`)
+오너가 안 2 실시험을 승인했다(머지·ruleset·다른 PR 제외). 결과 표 전체는 `docs/proposals/CI-TRIGGER-DESIGN.md` §10.
+
+- **오너 결정 반영(a129d4db)**: 초안에서 website까지 전부 건너뜀. 초안의 `CI gate`는 failure + 제목 `CI 미검증(초안)` + 실행 요약(Actions 잡 결론에 "미검증"이 없고 skipped는 성공이라 failure만 정직). PR이면 판정 시점에 `gh api`로 PR head SHA·초안 여부를 다시 읽어 다르면 실패(`pull-requests: read`), 실패 이유를 모두 모아 적는다.
+- **시험 PR**: https://github.com/wonseok-han/elsecrew/pull/31 (base `feature/ade`, `[CI 시험]`, 머지 금지). T1 PR 없는 push 실행 없음. T2 초안 열기(47042799094) 무거운 잡 skipped·gate `CI 미검증(초안)`. T3 1초 간격 push 2회는 실행 1개로 합쳐짐(47042886414, 중간 SHA에는 Actions suite 없음). T4·T5 ready 뒤 실패 커밋 push → 47042940899 cancelled, gate가 `always()`로 돌아 "최신 head 아님 + cancelled"로 failure. T7·T6 실패 커밋 실행 47043003332에서 website failure 뒤 초안 전환 → cancelled, gate "초안으로 바뀜 + website=failure". 초안 전환 실행 47043187515 gate 초안 failure. 취소가 통과로 바뀐 경우 없음.
+- **발견**: 초안에서 matrix 잡은 `test`, `sidecar (macos, ${{ matrix.shard.name }})`라는 전개 안 된 이름으로 skipped 보고 → 필수 검사는 `CI gate`만. GitGuardian은 모든 SHA에서 돔. 보호가 없어 gate 실패 상태도 `mergeStateStatus` `UNSTABLE`(막힘 아님). Vercel 앱 check suite가 커밋마다 `queued`로 생긴다(필수 아님).
+- **미시험**: `feature/ade`·`main` push, `workflow_dispatch`(기본 브랜치 필요), ruleset 판정, 수동 취소(범위 밖).
+- **이 엔트리를 담은 커밋 뒤의 실행**(되돌림 위 초안 push, 다시 ready 전체 CI)은 이 커밋에 적을 수 없어 조정자 보고에 적었다. 다음 작업자가 PR #31 체크로 확인해 다음 엔트리에 남긴다.
+- **다음 할 일**: 오너의 PR #31 병합 결정(실패 커밋·되돌림 한 쌍을 squash로 뺄지), 병합 뒤 T8·T9, ruleset(`CI gate`+GitGuardian) 적용과 T10, 조정자 관례 변경.
+
 ### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — CI 트리거 분리 설계와 로컬 변경안 (`orca/ade-ci-trigger`, 기준 main cfb92015, push 안 함)
 조정자 지시 작업. 오너가 중간 저장 push는 허용하되 push마다 전체 CI(체크 8개)가 돌면 안 된다고 했다. 설계 `docs/proposals/CI-TRIGGER-DESIGN.md`(제안, 현행 아님).
 
