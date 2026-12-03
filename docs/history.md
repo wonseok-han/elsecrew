@@ -2,6 +2,19 @@
 
 최신 macOS visible combined 측정(2026-11-10, HEAD1ebf8383)은 유휴441.58MiB만400MiB 기준을 초과했다. 최대746.36MiB·잔류증분33.34MiB·입력29.7ms·main/renderer long-task35.653/55ms는 이번 단회에서 기준 이내다. 진단 FAIL이며 전체G6/10회 반복 통과는 아니다. 시험 앱/임시 프로젝트는 정리했다. 유휴 예산은 사용자 승인으로512MiB로 변경했으며 과거 FAIL은 보존한다. Windows 후보076e23a0 추가CI 승인·실제 재검증 및 최종 통합·출시 검증이 남는다.
 
+### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — PR #30 최종본: 통합본 ac2bebdd + feature/ade(b3dc9b41, PR #31 CI 분리) 머지 (`orca/ade-pr30-final` → PR 브랜치 fast-forward)
+
+- 오너 A안 승인: PR #30에 통합본을 반영하고 1회 push·CI까지 진행한다. 독립 최종 검토와 병합은 별도 승인이다. 오너는 실계정으로 모델 목록·사용량 정상 조회를 확인했다.
+- 방법: ac2bebdd에서 새 브랜치를 만들고 `origin/feature/ade`를 `--no-ff` 머지했다(rebase 없음). PR 브랜치(e45fa933)에서 fast-forward로 이어진다.
+- 충돌은 `docs/history.md` 하나였다. 워크로그와 핵심 결정·발견 양쪽을 모두 보존했다(feature/ade 대비 missing `[]`, ac2bebdd 대비 missing `[]`).
+- CI 파일(`ci.yml`·`ci-checks.yml`·`ci-push.yml`)과 `tests/m5-preview-policy.test.mts`·`CI-TRIGGER-DESIGN.md`는 feature/ade와 같다. Rust는 ac2bebdd와 같다.
+- 로컬 검증(push 전):
+  - `npm test` 1083/1083, `pnpm build`·`tsc --noEmit` 통과.
+  - actionlint 1.7.12(공식 릴리스, 체크섬 확인) 통과. workflow 읽는 시험 13/13 통과.
+  - website `npm install`·`npm test`·`npm run lint` 통과(CI와 같은 방식, 사본에서 실행).
+  - renderer smoke dark·light 통과. 캡처 49장마다 QA F1~F3(01d·16a/b·24b/c), 처음 시작하기(23b), 일반 재진입(23c), 정책 불일치(01c2)가 생성됐다.
+  - core 278+3 통과. sidecar 결과는 PR 설명과 보고에 적었다.
+
 ### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — 로컬 통합: PR #30(e45fa933) + Codex 0.173 호환 v2(cbe81830) (`orca/ade-integrate-pr30-codex`, 미push)
 
 - 방법: e45fa933에서 새 브랜치를 만들고 cbe81830을 `--no-ff`로 머지했다. 기존 두 브랜치는 그대로다.
@@ -123,6 +136,44 @@
 - 시험 공백: `tests/m5-renderer-smoke-preload.cjs`의 `m5Models` 가짜 bridge는 두 공급자 모두 미연결이어도 목록을 돌려준다. 실제 sidecar와 달라 미연결 화면은 어떤 시험에서도 확인되지 않는다.
 - 검증: 모델/팀 단위 시험 30/30, `pnpm build`, `tests/m5-renderer-mount-smoke.mts` 3/3(연결 상태 정상 흐름), sidecar 연결 관문 시험 1개가 모두 통과했다. 포트를 쓰지 않는 오프라인 캡처(숨은 창, 가짜 bridge)로 미연결과 연결 화면을 비교했고, 증거는 worktree `models-report/`에 있다. 오너 미리보기(PGID 50662)는 건드리지 않았다.
 - 다음 할 일(승인 필요): 역할 화면에 미연결·로딩·빈 목록 상태 구분과 연결 화면 버튼 추가, 새 작업 배너를 연결 안내로 교체, smoke 가짜 bridge를 실제 거부와 맞추고 미연결 화면 검사 추가. 예상 제품 코드 약 100~160줄, 시험 약 40~80줄이다.
+
+### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — CI 내부 잡 판정 계약 복원 (PR #31, 로컬 커밋만)
+PR #31(head 77c1f43d) 독립 검토: 이벤트별 gate 이름 분리는 PASS. 재사용 workflow로 옮기며 "website·test·sidecar 세 잡이 정확히 있고 각각 success" 판정이 사라져 바깥 gate가 호출 잡 `checks` result만 보게 된 점을 지적받아 그 계약만 복원했다. 상세 `docs/proposals/CI-TRIGGER-DESIGN.md` §0.2·§3.2-3·§5·§10.3.
+
+- **77c1f43d 최종 실행(앞 엔트리에 못 적은 것)**: run 47049335473(workflow `CI`, pull_request) `checks / …` 7잡 모두 success, `CI gate (PR)` success, GitGuardian success, `CLEAN`.
+- **복원**: `ci-checks.yml`에 내부 판정 잡 `verdict`(`needs: [website, test, sidecar]`, `if: always()`, needs 키 정확히 세 개 + 각 success일 때만 통과)와 `workflow_call` 출력 `verdict`. `CI gate (PR)`·`CI gate (push)`는 `checks` result success에 더해 출력 `verdict == "success"`를 요구(빈 값·failure는 실패). 초안 건너뜀·gate 이름 분리·판정 시점 PR 재확인은 그대로.
+- **로컬 검증**: actionlint 오류 0, 세 판정 셸 shellcheck 0, `npm test` 1072/1072, 모의 27경우 기대대로(내부: 성공 0 / 실패·취소·건너뜀·초안·키 누락·키 추가 1. 바깥 두 gate: 성공 0 / 실패·취소·건너뜀·키 누락·키 추가·초안·"호출 잡 success인데 출력 없음·failure" 1, PR은 최신 head 아님도 1).
+- **push 안 함**: 변경 범위 독립 검토 뒤 push. 새 CI·병합·보호 적용 없음. T8~T10 미시험 그대로.
+
+### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — CI 판정 잡 이름 분리(독립 검토 반영, PR #31)
+PR #31(head 74833d1e) 독립 검토 PASS 뒤 보완 지시. 상세는 `docs/proposals/CI-TRIGGER-DESIGN.md` §0.2·§3.2·§3.4·§5·§10.
+
+- **74833d1e 이후 1차 실행 결과(앞 엔트리에 못 적은 것)**: 47043501086(초안 push, 74833d1e) 무거운 잡 skipped·`CI gate` 초안 failure. 47043536025(ready, 74833d1e) 7잡 모두 success(storage-b 15분 25초 최장)·`CI gate` success·`CLEAN`, 같은 SHA의 초안 failure보다 최신 suite가 판정에 쓰임. 1차 합계 실행 7·잡 기록 40·러너 잡 28.
+- **분리**: 무거운 검사를 재사용 workflow `ci-checks.yml`(`CI checks`, `workflow_call`, main `ci.yml` 잡 정의와 diff 0)로 옮기고, `ci.yml`(`CI`, `pull_request`만, PR concurrency 취소)의 판정 잡 **`CI gate (PR)`**(판정 시점 PR head·초안 재확인), 새 `ci-push.yml`(`CI push`, `main`·`feature/ade` push와 `workflow_dispatch`, concurrency 없음)의 **`CI gate (push)`**(그 실행 SHA의 `checks` 결과만). 한 workflow에 두 gate를 두고 잡 수준 if로 고르면 고르지 않은 gate가 skipped(=성공) 체크로 남아 같은 SHA를 head로 둔 PR의 필수 검사를 채울 수 있어 파일째 나눴다.
+- **필수 검사(적용 전)**: `CI gate (PR)`(Actions 15368) + `GitGuardian Security Checks`(GitGuardian 46505). `CI gate (push)`·`checks / …`는 넣지 않는다. merge_group(merge queue)은 지원 안 함, 쓰려면 별도 트리거·gate.
+- **로컬 검증**: actionlint 1.7.7 오류 0. 두 판정 셸 모의 15경우 기대대로(PR: 초안·최신 아님·실패·취소·판정 시점 초안·API 실패·needs 바뀜·push 이벤트 → 1, 전체 성공 → 0. push: push·dispatch 성공 → 0, 실패·취소·건너뜀·PR 이벤트 → 1), shellcheck 0.
+- **이 커밋 push의 ready 실행**(새 이름 확인)은 이 커밋 뒤라 여기 적을 수 없다. 조정자 보고에 있고 다음 작업자가 PR #31 체크로 확인해 남긴다.
+- **분리 첫 실행 47046877868(2d0d4e32) 실패와 수정**: 판정 체크는 `CI gate (PR)`, 무거운 검사는 `checks / …`로 나왔고 옛 `CI gate`·`CI gate (push)`는 안 생김. 그러나 `checks / test` macOS·Windows가 실패해 `CI gate (PR)`가 `checks=failure`로 실패(정상 동작). 원인: `tests/m5-preview-policy.test.mts`가 `ci.yml`에서 미리보기 "CI에서 돌리지 않는다" 주석을 찾는데 주석이 `ci-checks.yml`로 옮겨짐. 시험이 읽는 파일을 바꿈(로컬 `npm test` 1072/1072). **함정**: workflow 파일을 옮기거나 나눌 때 `tests/`가 workflow 내용을 읽는지 먼저 grep한다. 수정 커밋 push의 실행은 조정자 보고에.
+- **미시험**: T8 `feature/ade`·`main` push(`CI gate (push)`), T9 `workflow_dispatch`, T10 ruleset 판정 — 병합·기본 브랜치 반영·ruleset 승인 전까지.
+
+### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — CI 트리거 안 2 실시험 (PR #31, `orca/ade-ci-trigger`)
+오너가 안 2 실시험을 승인했다(머지·ruleset·다른 PR 제외). 결과 표 전체는 `docs/proposals/CI-TRIGGER-DESIGN.md` §10.
+
+- **오너 결정 반영(a129d4db)**: 초안에서 website까지 전부 건너뜀. 초안의 `CI gate`는 failure + 제목 `CI 미검증(초안)` + 실행 요약(Actions 잡 결론에 "미검증"이 없고 skipped는 성공이라 failure만 정직). PR이면 판정 시점에 `gh api`로 PR head SHA·초안 여부를 다시 읽어 다르면 실패(`pull-requests: read`), 실패 이유를 모두 모아 적는다.
+- **시험 PR**: https://github.com/wonseok-han/elsecrew/pull/31 (base `feature/ade`, `[CI 시험]`, 머지 금지). T1 PR 없는 push 실행 없음. T2 초안 열기(47042799094) 무거운 잡 skipped·gate `CI 미검증(초안)`. T3 1초 간격 push 2회는 실행 1개로 합쳐짐(47042886414, 중간 SHA에는 Actions suite 없음). T4·T5 ready 뒤 실패 커밋 push → 47042940899 cancelled, gate가 `always()`로 돌아 "최신 head 아님 + cancelled"로 failure. T7·T6 실패 커밋 실행 47043003332에서 website failure 뒤 초안 전환 → cancelled, gate "초안으로 바뀜 + website=failure". 초안 전환 실행 47043187515 gate 초안 failure. 취소가 통과로 바뀐 경우 없음.
+- **발견**: 초안에서 matrix 잡은 `test`, `sidecar (macos, ${{ matrix.shard.name }})`라는 전개 안 된 이름으로 skipped 보고 → 필수 검사는 `CI gate`만. GitGuardian은 모든 SHA에서 돔. 보호가 없어 gate 실패 상태도 `mergeStateStatus` `UNSTABLE`(막힘 아님). Vercel 앱 check suite가 커밋마다 `queued`로 생긴다(필수 아님).
+- **미시험**: `feature/ade`·`main` push, `workflow_dispatch`(기본 브랜치 필요), ruleset 판정, 수동 취소(범위 밖).
+- **이 엔트리를 담은 커밋 뒤의 실행**(되돌림 위 초안 push, 다시 ready 전체 CI)은 이 커밋에 적을 수 없어 조정자 보고에 적었다. 다음 작업자가 PR #31 체크로 확인해 다음 엔트리에 남긴다.
+- **다음 할 일**: 오너의 PR #31 병합 결정(실패 커밋·되돌림 한 쌍을 squash로 뺄지), 병합 뒤 T8·T9, ruleset(`CI gate`+GitGuardian) 적용과 T10, 조정자 관례 변경.
+
+### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — CI 트리거 분리 설계와 로컬 변경안 (`orca/ade-ci-trigger`, 기준 main cfb92015, push 안 함)
+조정자 지시 작업. 오너가 중간 저장 push는 허용하되 push마다 전체 CI(체크 8개)가 돌면 안 된다고 했다. 설계 `docs/proposals/CI-TRIGGER-DESIGN.md`(제안, 현행 아님).
+
+- **현재 상태(읽기 전용)**: `ci.yml`은 `push: [main]` + `pull_request`(기본 types), concurrency 없음. PR 없는 브랜치 push는 이미 CI를 안 돌리고, 문제는 PR(초안 포함)의 push다. `main`·`feature/ade` 브랜치 보호 404 `Branch not protected`, rulesets `[]`(admin 권한으로 조회) — **GitHub가 강제하는 필수 검사는 없고 "8개 통과"는 관례**다. 체크 앱: Actions 15368, GitGuardian 46505.
+- **공식 문서로 확인한 함정**: 잡 수준 `if`로 건너뛴 잡은 "Success"로 보고돼 필수여도 병합을 막지 않는다. `workflow_dispatch` 실행의 체크는 PR에 안 보이고 필수 검사를 충족하지 않는다(조정자 초안의 "수동 실행으로 검증"은 병합 근거가 못 됨). 필수 검사는 워크플로마다 그 SHA의 최신 check suite만 본다. 취소 시 `always()` 잡은 계속 돌고 `!cancelled()` 잡은 건너뛴다(=Success).
+- **추천 안 2(로컬 커밋)**: 무거운 잡 3개에 "초안 PR 아님" 조건, 새 집계 잡 `CI gate`(`if: always()`, 초안이면 실패, needs 결과가 모두 정확히 success일 때만 통과, needs 키 목록 고정 확인), `pull_request` types에 `ready_for_review`·`converted_to_draft`, `push`에 `feature/ade`, `workflow_dispatch`(진단용), PR 번호 단위 concurrency 취소(push·수동은 run_id 그룹이라 취소 없음). 필수 검사는 `CI gate`+GitGuardian으로 바꾸고 개별 잡 이름은 필수로 두지 않는다. 안 1(절차+concurrency)·안 3(라벨 게이트, 같은 SHA 재실행 문제로 비추천)과 비교표·적용·롤백(ruleset 먼저 끄고 workflow 되돌림)·시험 T1~T11은 설계 문서.
+- **검증**: actionlint 1.7.7(+shellcheck 0.11.0) 모든 workflow 오류 0. `CI gate` 셸 6경우 모의 실행 기대대로. 실제 GitHub 이벤트·판정은 push 금지라 미확인.
+- **다음 할 일**: 오너 승인(안 채택, 초안에서 website 실행 여부, `main` strict 여부, ruleset 적용 시점) → 브랜치 push·초안 PR로 T1~T7 → 병합 → ruleset → 조정자 관례를 "`CI gate`+GitGuardian 통과"로 변경. PR #30과 진행 중 CI는 건드리지 않았다.
 
 ### 2026-12-01 · by Claude Opus 5.5 (claude-opus-5-5) — PR #28 Codex 4차 확인(시드 계획 파일 링크) 반영: 파일·폴더 생성 지점 전수 정리 (`orca/ade-read-latency-ledger`)
 4차 확인 `/private/tmp/elsecrew-pr28-r4.6bBlrT/REVIEW-pr28-r4.md`(대상 2e43af61). 측정 도구의 새 설계는 통과. 남은 차단: Rust 시드가 끝에 `seed.json`을 `std::fs::write`로 열어 생성 중 놓인 링크를 따라 외부 파일을 덮어썼다. 지시대로 두 파일의 생성·쓰기 지점을 모두 나열해 고쳤다(git 자식 프로세스 제외).
@@ -376,6 +427,7 @@ Codex 3차 확인(HEAD fcb5d7e1): B1 해소·두 속성 시험 유효, B2의 기
   - 새 필드는 공식 소스로 의미를 확인한 null 기본값만 목록에 더한다. 0.171에서는 `transparent_tcp`, 0.173에서는 최상위 `credentials`를 더했다(openai/codex#62358, 설정 항목이 없는 예약 테이블).
   - 값이 있거나 모르는 키가 오면 계속 거부한다. 거부 메시지에는 공개 명세 키 이름(`DOCUMENTED_POLICY_KEYS`)만 붙고, 그 밖의 키는 `unknown policy entries: N`으로 개수만 남는다.
 - **모델 목록과 공급자 연결(2026-12-03)**: sidecar는 앱 연결 설정이 꺼진 공급자의 `agent.getModelChoices`·`getCapabilities`·`run.startAgent`를 `providerDisconnected`로 거부한다(`lib.rs` `require_provider_connection`). sidecar client 오류 문자열에는 `requestBlocked: …`만 남아 code가 사라진다. 그래서 화면은 `useProviderConnections`(readConnections + `CONNECTIONS_CHANGED`)로 연결을 먼저 읽고, 미연결 공급자에는 요청하지 않는다. renderer smoke 가짜 bridge도 같은 거부를 흉내 내므로, 목록이 필요한 smoke 단계는 `window.m5SmokeConnect(runtime, true)`로 먼저 연결해야 한다. 연결되면 앱이 로그인 확인("check")을 스스로 보낸다.
+- **CI 필수 검사와 건너뛴 잡(2026-12-03 확인)**: `main`·`feature/ade`에 브랜치 보호·ruleset이 없어 GitHub가 강제하는 필수 검사가 없다("8개 통과"는 관례). GitHub는 잡 수준 `if`로 건너뛴 잡을 Success로 보고하고, `workflow_dispatch` 실행의 체크는 PR 필수 검사로 인정하지 않는다. 그래서 초안에서 잡을 건너뛰는 설계는 항상 `if: always()` 집계 잡 하나만 필수로 둬야 하며, 회색(skipped) 체크를 통과로 세지 않는다. 필수로 둘 판정 잡은 그 이벤트(pull_request) 전용 workflow에만 둔다 — 한 workflow에서 잡 수준 if로 판정 잡을 고르면 고르지 않은 쪽이 skipped(=성공)로 남는다. 설계 `docs/proposals/CI-TRIGGER-DESIGN.md`(PR #31, 아직 제안·미병합).
 - **시험 안정성 함정(2026-11-27, ADE 안정화 B)**
   - flock은 열린 파일에 붙고, 같은 프로세스가 `pre_exec`(fork→exec)로 띄우는 자식은 exec 전까지 모든 열린 파일을 복사해 쥔다. 잠금 판단 직후 닫아도 자식 쪽 복사본이 잠금을 잠깐 유지한다. 그래서 복구 판단의 잠금(`lock_exclusive`)은 바쁘면 100ms 다시 묻고서야 "살아 있는 주인"으로 본다. 새 잠금 판단을 만들 때도 같은 방식을 쓴다. 실행 경로 전부를 posix_spawn으로 바꾸는 것은 범위가 커서 하지 않았다.
   - 세션 줄 읽기는 큰 줄 자리가 없으면 128KiB 경계에서 멈춘다(`provider_login_io`). 읽기 한 번이 경계를 넘으면 자리 검사를 건너뛴 채 줄이 끝날 수 있었다.
