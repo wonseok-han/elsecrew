@@ -1,6 +1,8 @@
 # CI 트리거 분리 설계 (제안)
 
-> **제안 문서다. 현재 동작이 아니다.** 추천안(안 2)의 workflow 변경은 시험 PR #31(`orca/ade-ci-trigger` → `feature/ade`, 머지 금지)에만 있다. 병합·ruleset·브랜치 보호는 하지 않았다. 오너 승인 뒤 아래 "적용 절차"대로 적용한다.
+> **2026-12-03 적용 상태(이 문단이 최신)**: 안 2가 적용됐다. PR #31(`b3dc9b41`, squash)과 PR #30(`fa9e21da`)이 `feature/ade`에 병합됐고, `main`은 `fa9e21da`로 fast-forward됐다. Ruleset 2개가 active다(`28647028` main strict, `28647029` feature/ade non-strict, §6-5). 운영 기준(통과 기준·PR 필수·재실행 기준)은 §6-6, 시험 결과는 §10.4다. 남은 확인은 Ruleset 활성 뒤 `CLEAN` 전이 하나로, Ruleset 적용 뒤 첫 실제 PR(이 문서 갱신 PR)에서 확인한다. 현재 사실의 기준은 `docs/history.md` 핵심 결정·발견이고, 이 문서의 나머지 본문은 설계 당시 기록이다.
+>
+> (설계 당시 안내) **제안 문서다. 현재 동작이 아니다.** 추천안(안 2)의 workflow 변경은 시험 PR #31(`orca/ade-ci-trigger` → `feature/ade`, 머지 금지)에만 있다. 병합·ruleset·브랜치 보호는 하지 않았다. 오너 승인 뒤 아래 "적용 절차"대로 적용한다.
 >
 > **2026-12-03 2차 갱신(독립 검토 반영)**: 판정 잡 이름을 `CI gate (PR)`와 `CI gate (push)`로 나누고 workflow 파일도 나눴다(§0.2). 1차 시험(74833d1e까지)은 옛 이름 `CI gate` 기준이고 §10.1에 따로 둔다.
 >
@@ -221,9 +223,20 @@ workflow 세 파일(다른 workflow는 그대로):
 
 1. **승인 범위 확인**: 이 설계, 브랜치 push, 시험용 PR 생성, 시험 중 그 PR의 상태 전환·일부러 실패 커밋, ruleset 생성. PR #30과 다른 작업 공간의 실행은 건드리지 않는다. — 2026-12-03 오너가 2번(시험 PR 안의 시험)까지 승인. 병합·ruleset은 별도 승인.
 2. **브랜치 push → 초안 PR**(`orca/ade-ci-trigger` → `feature/ade`). `pull_request` 실행은 PR 병합 ref의 workflow를 쓰므로 이 PR 자체가 새 트리거의 시험대가 된다. §8의 T1~T7을 이 PR에서 수행한다. — **수행함: PR #31, 결과 §10.** 병합 전에 시험용 실패 커밋 `54e07ecd`와 되돌림 `09ed17d4`는 트리 변화가 없는 한 쌍이다. 기록에서도 빼려면 squash 병합하거나, 병합 전 두 커밋을 빼고 다시 올린다(그때 새 head SHA로 전체 CI를 한 번 더 받는다).
-3. **Ready → 전체 CI 통과 → `feature/ade` 병합.** 병합 push가 새 workflow로 `feature/ade`에서 전체 CI를 도는지 확인(T8).
-4. **`feature/ade` → `main`** 평소 절차. `main` push 실행 확인. 이제 `workflow_dispatch` 버튼이 생긴다(T9).
-5. **ruleset 생성**(오너가 실행 또는 승인). `CI gate (PR)`를 내는 workflow가 base(`feature/ade`, `main`)에 들어간 뒤에 한다. 먼저 필수로 지정하면 아직 그 잡이 없는 실행에서 "Expected"로 막힌다. 예시(실행하지 않음):
+3. **Ready → 전체 CI 통과 → `feature/ade` 병합.** 병합 push가 새 workflow로 `feature/ade`에서 전체 CI를 도는지 확인(T8). — **수행함(2026-12-03)**: PR #31을 squash로 병합해 `b3dc9b41`. `feature/ade` push의 `CI push` run 47056659137 체크 9개 success. 이어 PR #30 병합 `fa9e21da`, run 47069789679 9개 success. 두 SHA 모두 `CI gate (PR)` 체크 없음.
+4. **`feature/ade` → `main`** 평소 절차. `main` push 실행 확인. 이제 `workflow_dispatch` 버튼이 생긴다(T9). — **수행함**: Ruleset 적용 전에 `main`을 `cfb92015` → `fa9e21da`로 fast-forward push(오너 승인). `CI push` run 47074386596은 attempt 1에서 macOS 러너 미할당으로 실패, attempt 2(`--failed` 재실행)에서 9개 success. T9 결과는 §10.4.
+5. **ruleset 생성**(오너가 실행 또는 승인). `CI gate (PR)`를 내는 workflow가 base(`feature/ade`, `main`)에 들어간 뒤에 한다. 먼저 필수로 지정하면 아직 그 잡이 없는 실행에서 "Expected"로 막힌다.
+
+   **적용한 실제 Ruleset(2026-12-03, `main` CI 통과 뒤 생성)**: 아래 예시의 단일 ruleset 대신 브랜치별로 2개를 만들었다. `rulesets/<id>` 상세 조회로 확인한 값이다.
+
+   | id | name | include | strict | 공통 |
+   | --- | --- | --- | --- | --- |
+   | `28647028` | `CI gate (PR) required (main)` | `refs/heads/main` | `true` | target `branch`, enforcement `active`, `bypass_actors: []`(`current_user_can_bypass: never`), exclude `[]`, 규칙은 `required_status_checks` 하나: `CI gate (PR)`(15368) + `GitGuardian Security Checks`(46505) |
+   | `28647029` | `CI gate (PR) required (feature/ade)` | `refs/heads/feature/ade` | `false` | 위와 같음 |
+
+   `CI gate (push)`, `checks / …`, Vercel은 필수에 넣지 않았다. 다시 만들 때는 아래 예시에서 name·include·strict만 위 표대로 바꿔 두 번 호출한다.
+
+   설계 당시 예시(단일 ruleset, 실제로는 쓰지 않음):
 
    ```bash
    gh api -X POST repos/wonseok-han/elsecrew/rulesets --input - <<'JSON'
@@ -250,17 +263,32 @@ workflow 세 파일(다른 workflow는 그대로):
    - 필수 이름은 check run 이름 그대로다: `CI gate (PR)`(앱 `github-actions` 15368, §10.2에서 실제 이름 확인), `GitGuardian Security Checks`(앱 `gitguardian` 46505). **`CI gate (push)`, 무거운 검사 이름(`checks / …`, 옛 `website`·`test (…)`·`sidecar (…)`)은 넣지 않는다.** 초안에서 `website`는 skipped(=성공)로, matrix 잡은 전개되지 않은 이름(`test`, `sidecar (macos, ${{ matrix.shard.name }})`)의 skipped 체크 하나로 보고됐다(§10). 개별 이름을 필수로 두면 `website`는 초안에서 통과로 잡히고 matrix 이름은 "Expected"로 남는다. `CI gate (push)`를 필수로 두면 PR에는 그 체크가 없어 모든 PR이 "Expected"로 막힌다.
    - 저장소에 Vercel 앱의 check suite가 커밋마다 `queued`로 생긴다(체크 run 없음, PR #31 모든 SHA). 필수로 넣지 않는다.
    - 처음에는 `"enforcement": "evaluate"`로 넣어 판정만 보고(막지 않음) T10을 확인한 뒤 `active`로 바꾸는 것도 방법이다. 단 evaluate 모드는 GitHub 요금제에 따라 쓸 수 없을 수 있다(미확인).
-   - required status checks 규칙은 PR 없이 `main`·`feature/ade`에 직접 push하는 것도 막을 수 있다(체크가 없는 새 커밋). 지금은 모두 PR 병합이라 영향 없을 것으로 보이나 T10에서 확인한다.
-6. **관례 갱신**: 조정자·검토자의 "CI 8개 통과" 확인을 PR은 "`CI gate (PR)` + GitGuardian 통과", 병합 뒤 통합 브랜치는 "`CI gate (push)` 통과"(필요하면 판정 잡 로그의 잡별 결과)로 바꾼다. `docs/history.md` 핵심 결정·발견과 `docs/architecture.md`(채택 시)에 반영하고, 이 문서는 반영 위치를 남긴다.
+   - required status checks 규칙은 PR 없이 `main`·`feature/ade`에 직접 push하는 것도 막을 수 있다(체크가 없는 새 커밋). 지금은 모두 PR 병합이라 영향 없을 것으로 보이나 T10에서 확인한다. — 직접 push는 시도하지 않았다. GitHub 문서(available rules for rulesets)는 이 규칙을 병합 요건으로만 설명하고 직접 push 처리를 명시하지 않는다. 운영 판단은 §6-6.
+6. **관례 갱신**: 조정자·검토자의 "CI 8개 통과" 확인을 PR은 "`CI gate (PR)` + GitGuardian 통과", 병합 뒤 통합 브랜치는 "`CI gate (push)` 통과"(필요하면 판정 잡 로그의 잡별 결과)로 바꾼다. `docs/history.md` 핵심 결정·발견과 `docs/architecture.md`(채택 시)에 반영하고, 이 문서는 반영 위치를 남긴다. — **반영함(2026-12-03)**: `docs/history.md` 핵심 결정·발견의 "CI 필수 검사와 운영 기준". `docs/architecture.md`에는 CI 관례 서술이 없어 바꾸지 않았다.
+
+### 6-6. 운영 기준 (2026-12-03 오너 확정, 현행)
+
+- **통과 기준**: PR은 `CI gate (PR)`과 `GitGuardian Security Checks`가 success인지 본다. 병합 뒤 통합 브랜치(`feature/ade`·`main`)는 `CI push`의 `CI gate (push)` success를 본다(필요하면 `checks / verdict` 로그의 잡별 결과). 체크 개수("8개", "9개")를 세지 않는다. 회색(skipped) 체크는 통과로 세지 않는다.
+- **PR 필수**: 두 Ruleset 모두 bypass가 없어 오너도 예외가 아니다. 통합 브랜치의 병합 커밋에는 `CI gate (push)`만 생기고 `CI gate (PR)`는 생기지 않는다(`b3dc9b41`·`fa9e21da`에서 확인). 그래서 `feature/ade` → `main` 반영도 직접 push(fast-forward 포함) 대신 PR(head `feature/ade`, base `main`)로 한다. `main` Ruleset은 strict라 PR 브랜치가 `main`에 대해 최신이어야 한다. 작업 브랜치 → `feature/ade`는 원래 PR이다. 직접 push가 실제로 거부되는지는 시험하지 않았다(GitHub 문서에도 명시 없음). 막힌다고 보고 운영한다.
+- **재실행 기준**: 코드 결함이 아니라 호스티드 러너 미할당으로 잡이 0스텝 취소된 경우만(annotation `The job was not acquired by Runner of type hosted even after multiple attempts`, `runner_name` 비어 있음, steps 0개), 실패 잡만 `gh run rerun <run-id> --failed`로 1회 자동 재실행하고 사유를 보고한다. 재차 실패하거나, 실패 원인이 시험·빌드 오류이거나, 스텝이 하나라도 돈 뒤 취소됐으면 재실행하지 않고 멈춰 보고한다. macOS arm64 러너 용량 부족으로 2026-12-03에만 2회 발생했다(run 47074386596 attempt 1, run 47087257854).
+- **수동 실행**: `CI push`의 `workflow_dispatch`는 진단용이다. 그 결과(`CI gate (push)`)는 PR 체크 목록에 나타나지 않고 PR 필수 검사를 채우지 않는다(T9).
 
 ## 7. 롤백 절차
 
 순서가 중요하다. **필수 검사를 먼저 풀고 workflow를 되돌린다.** 반대로 하면 `CI gate (PR)`를 더 이상 만들지 않는데 필수로 남아 모든 PR이 "Expected"로 막힌다.
 
-0. **지금 상태(2026-12-03)**: ruleset·브랜치 보호는 적용 전이고 변경은 PR #31(머지 전)에만 있다. 이 단계의 롤백은 PR #31을 닫고 브랜치를 지우는 것뿐이다. 다른 PR·`feature/ade`·`main`의 CI는 바뀌지 않았다(pull_request 실행은 각 PR 병합 ref의 workflow를 쓴다).
-1. ruleset을 끄기: 이름 `CI gate (PR) required`의 ruleset을 `gh api -X PUT repos/wonseok-han/elsecrew/rulesets/<id> -f enforcement=disabled`(삭제보다 되돌리기 쉬움). 적용 전이면 생략.
+0. **지금 상태(2026-12-03 갱신)**: PR #31이 `feature/ade`(`b3dc9b41`)와 `main`(`fa9e21da`)에 들어갔고 Ruleset 2개(`28647028`, `28647029`)가 active다. 아래 1번부터 순서대로 한다. (설계 당시: ruleset 적용 전이고 변경은 PR #31에만 있어 롤백은 PR을 닫는 것뿐이었다.)
+1. ruleset 끄기: 두 ruleset을 모두 끈다(삭제보다 되돌리기 쉬움).
+
+   ```bash
+   gh api -X PUT repos/wonseok-han/elsecrew/rulesets/28647028 -f enforcement=disabled  # CI gate (PR) required (main)
+   gh api -X PUT repos/wonseok-han/elsecrew/rulesets/28647029 -f enforcement=disabled  # CI gate (PR) required (feature/ade)
+   gh api repos/wonseok-han/elsecrew/rulesets --jq '.[]|"\(.id) \(.enforcement)"'  # 둘 다 disabled 확인
+   ```
+
+   한쪽 브랜치만 풀 때는 그 id만 끈다. 다시 켤 때는 `-f enforcement=active`.
 2. workflow 되돌리기: PR #31의 변경을 `git revert`한 PR을 `feature/ade`→`main`으로. `ci.yml`이 예전 단일 workflow로 돌아오고 `ci-checks.yml`·`ci-push.yml`은 지워진다. 되돌린 뒤 PR은 다시 체크 8개를 받는다. 되돌리기 전에 열린 초안 PR이 있으면, 되돌림이 들어간 base와 합쳐진 병합 ref에서 다시 전체 CI가 돈다(초안도 돈다).
-3. 관례를 "8개 통과"로 되돌리고 history에 기록.
+3. 관례를 "8개 통과"로 되돌리고 history에 기록. 되돌림 PR 자체도 1번을 먼저 해야 "Expected"에 막히지 않는다.
 4. 부분 롤백: concurrency만 문제면 `ci.yml`의 그 블록만 지운다(필수 검사 영향 없음). `CI gate (PR)`가 잘못 실패하면 1번만 하고(병합은 관례로) 원인을 고친다. `CI push`만 문제면 `ci-push.yml`만 되돌린다(필수 검사와 무관).
 
 ## 8. 시험 계획
@@ -282,24 +310,24 @@ workflow 세 파일(다른 workflow는 그대로):
 | T10 | ruleset 적용 뒤 시험 PR | 초안: 병합 불가. Ready·전체 통과 전: `BLOCKED`. `CI gate (PR)` success + GitGuardian success: `CLEAN`. 무거운 검사가 skipped여도 `CI gate (PR)`가 실패면 `BLOCKED` | `mergeStateStatus`, 병합 버튼 |
 | T11 | 회귀: release·진단 workflow | 트리거 불변(파일 변경 없음) | diff |
 
-T7·T7b·T10은 일부러 실패·취소를 만드는 시험이라 승인 범위에 포함해야 한다. 2026-12-03 실시험 결과는 §10. **T8(`feature/ade`·`main` push), T9(`workflow_dispatch`), T10(ruleset 판정)은 실제 승인과 반영(병합·기본 브랜치 반영·ruleset 적용) 전까지 미시험이다.**
+T7·T7b·T10은 일부러 실패·취소를 만드는 시험이라 승인 범위에 포함해야 한다. 2026-12-03 실시험 결과는 §10. T8·T9·T10은 반영 전까지 미시험이었고 **2026-12-03에 수행했다(§10.4)**: T8 통과(`feature/ade` 2회, `main` 1회), T9 통과(PR 필수 검사 미우회), T10은 초안 `BLOCKED`와 Ready·gate 실패 `BLOCKED`까지 확인했다. Ready·gate 성공 뒤 `CLEAN` 전이는 Ruleset 적용 뒤 첫 실제 PR(이 문서 갱신 PR)에서 확인한다.
 
 ## 9. 남은 확인·결정
 
 - 오너 결정 완료(§0.1): 안 2 실시험, 초안에서 `website`도 건너뜀. 검토 반영(§0.2): 판정 이름 분리.
 
-| 남은 승인·결정 | 내용 | 승인 전 상태 |
+| 남은 승인·결정 | 내용 | 상태(2026-12-03 갱신) |
 | --- | --- | --- |
-| PR #31 병합 | `feature/ade` 병합(실패 커밋·되돌림 한 쌍을 squash로 뺄지 포함), 뒤이어 `main` | 머지 안 함 |
-| T8 | 병합 뒤 `feature/ade`·`main` push에서 `CI push`/`CI gate (push)` 확인 | 미시험 |
-| T9 | `main` 반영 뒤 `workflow_dispatch` 확인 | 미시험 |
-| ruleset | `CI gate (PR)`(15368) + `GitGuardian Security Checks`(46505), bypass 없음, `main` strict 여부 | 적용 안 함 |
-| T10 | ruleset 적용 뒤 초안·ready·실패 판정 | 미시험 |
-| 관례 변경 | 조정자 확인 기준을 `CI gate (PR)`/`CI gate (push)`로 | 변경 안 함 |
+| PR #31 병합 | `feature/ade` 병합(실패 커밋·되돌림 한 쌍을 squash로 뺄지 포함), 뒤이어 `main` | **완료**: squash `b3dc9b41`(feature/ade), `main`은 `fa9e21da`로 fast-forward |
+| T8 | 병합 뒤 `feature/ade`·`main` push에서 `CI push`/`CI gate (push)` 확인 | **통과**: run 47056659137·47069789679(feature/ade), 47074386596(main, attempt 2) |
+| T9 | `main` 반영 뒤 `workflow_dispatch` 확인 | **통과**: run 47083815290, PR 필수 검사 미우회 |
+| ruleset | `CI gate (PR)`(15368) + `GitGuardian Security Checks`(46505), bypass 없음, `main` strict 여부 | **적용**: `28647028`(main, strict) + `28647029`(feature/ade, non-strict), 둘 다 active |
+| T10 | ruleset 적용 뒤 초안·ready·실패 판정 | **부분**: 초안 `BLOCKED`, Ready·gate 실패 `BLOCKED` 확인(PR #32). `CLEAN` 전이는 이 문서 갱신 PR에서 확인 |
+| 관례 변경 | 조정자 확인 기준을 `CI gate (PR)`/`CI gate (push)`로 | **반영**: §6-6, `docs/history.md` 핵심 결정·발견 |
 | merge queue | 지원 안 함(§3.4). 쓰려면 별도 설계 | — |
 
 - 실시험으로 확인함(§10): GitGuardian은 초안·중간 SHA에서도 돈다. 취소된 실행의 판정 잡은 건너뛰지 않고 failure. 같은 SHA에 초안 실행(실패)과 ready 실행(성공)이 있으면 최신 실행이 판정에 쓰였다(`CLEAN`).
-- 미확인: 취소된 실행의 알림 메일(조회 수단 없음), required status checks 규칙이 PR 병합 외 push에 주는 영향, T8~T10.
+- 미확인: 취소된 실행의 알림 메일(조회 수단 없음), required status checks 규칙이 PR 병합 외 push에 주는 영향(시도 안 함, §6-6은 막힌다고 보고 PR 필수로 운영), Ruleset 활성 뒤 `CLEAN` 전이(이 문서 갱신 PR에서 확인).
 
 ## 10. 실시험 결과 (2026-12-03, PR #31)
 
@@ -353,3 +381,20 @@ T7·T7b·T10은 일부러 실패·취소를 만드는 시험이라 승인 범위
 | 체크 이름 | `checks / verdict` 하나가 늘어 무거운 검사 7 + `checks / verdict` + `CI gate (PR)` + GitGuardian |
 | 출력 전달 | `CI gate (PR)` 로그의 잡 결과에 `{"checks":{"result":"success","verdict":"success"}}` |
 | 판정 | ready·최신 head라 `CI gate (PR)` success |
+
+### 10.4 반영 뒤 시험: T8·T9·T10 (2026-12-03)
+
+| 시험 | 이벤트 | head SHA | 실행 ID | 결과 |
+| --- | --- | --- | --- | --- |
+| PR #31 병합·T8 | `feature/ade` push(PR #31 squash 병합) | `b3dc9b41` | 47056659137 (`CI push`) | 무거운 7개 + `checks / verdict` + `CI gate (push)` 9개 success. 이 SHA에 `CI gate (PR)` 체크 없음 |
+| PR #30 병합·T8 | `feature/ade` push(PR #30 병합) | `fa9e21da` | 47069789679 (`CI push`) | 9개 success. `CI gate (PR)` 체크 없음 |
+| `main` 반영·T8 | `main` fast-forward push(`cfb92015` → `fa9e21da`, Ruleset 적용 전) | `fa9e21da` | 47074386596 (`CI push`) | attempt 1 failure: `checks / sidecar (macos, chat)` 러너 미할당 0스텝 취소(15분 대기) → `checks / verdict` `sidecar=abandoned` failure → `CI gate (push)` `checks=abandoned` failure. 오너 승인으로 `--failed` 재실행 1회, attempt 2 9개 success(`잡 결과: {"checks":{"result":"success","verdict":"success"}}`). `CI gate (PR)` 체크 없음 |
+| Ruleset 적용 | — | — | — | `28647028`(main, strict true), `28647029`(feature/ade, strict false) 생성(§6-5 표) |
+| T10 초안 | 시험 PR #32 초안 열기(`orca/ci-ruleset-verify-t10` → `feature/ade`, 시험 메모 1줄) | `c4355b67` | 47083703386 (`CI`) | `checks` skipping, `CI gate (PR)` failure(annotation 제목 `CI 미검증(초안)`), GitGuardian success. `mergeStateStatus` **`BLOCKED`**(보호 없을 때는 `UNSTABLE`이었음, §10.1) |
+| T9 | `gh workflow run "CI push" --ref orca/ci-ruleset-verify-t10` 1회 | `c4355b67` | 47083815290 (`CI push`, `workflow_dispatch`) | 9개 success. 같은 SHA에 `CI gate (push)` success가 생겼지만 PR #32의 `gh pr checks`·`statusCheckRollup`에는 `CI gate (PR)` failure·`checks` skipped·GitGuardian만 보였고, 실행 중과 완료 뒤 모두 `BLOCKED`. 수동 실행으로 PR 필수 검사를 우회할 수 없다 |
+| T10 Ready | PR #32 Ready 전환(`ready_for_review`) | `c4355b67` | 47087257854 (`CI`) | 실행 중 매분 `BLOCKED`(10:34~10:58Z). 결과 failure: `checks / sidecar (macos, storage-a)`·`storage-b`가 러너 미할당 0스텝 취소, 나머지 5개 success → `checks / verdict`·`CI gate (PR)` failure. 완료 뒤에도 Ready 상태에서 `BLOCKED`. 재실행하지 않음 |
+| 정리 | PR #32 | — | — | 병합 없이 close(`mergedAt` null), 원격·로컬 시험 브랜치 삭제 |
+
+- **확인함**: 통합 브랜치 push는 `CI gate (push)`만 만들고 `CI gate (PR)`를 만들지 않는다. Ruleset 활성 뒤 초안과 gate 실패는 `UNSTABLE`이 아니라 `BLOCKED`다. 수동 실행은 PR 판정에 섞이지 않는다.
+- **러너 미할당**: macOS arm64 호스티드 러너가 15분 안에 잡을 받지 못하면 그 잡은 0스텝 `cancelled`가 되고, 내부 판정이 `abandoned`로 보고 실패한다. 판정이 기대대로 막은 것이고 코드 결함은 아니다. 재실행 기준은 §6-6.
+- **남은 확인**: Ready·`CI gate (PR)`·GitGuardian success 뒤 `BLOCKED` → `CLEAN` 전이. Ruleset 적용 뒤 첫 실제 PR인 이 문서 갱신 PR에서 확인하고, 결과는 그 PR과 다음 `docs/history.md` 엔트리에 남긴다(이 커밋보다 뒤의 실행이라 여기 적을 수 없다).
