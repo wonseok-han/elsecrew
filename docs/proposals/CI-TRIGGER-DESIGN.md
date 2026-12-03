@@ -157,7 +157,7 @@ concurrency:
 3. `on.workflow_dispatch` 추가(기본 브랜치에 들어간 뒤부터 버튼이 생김 — [Manually running a workflow](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow))
 4. 워크플로 수준 `concurrency`(§4.1)
 5. `website`·`test`·`sidecar`에 `if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}`
-6. 새 잡 `gate`(이름 `CI gate`, `needs: [website, test, sidecar]`, `if: always()`, ubuntu, 5분 제한)
+6. 새 잡 `gate`(이름 `CI gate`, `needs: [website, test, sidecar]`, `if: always()`, ubuntu, 5분 제한). 판정 순서: (a) 이벤트가 초안 PR이면 `CI 미검증(초안)`으로 실패, (b) PR이면 `gh api`로 PR의 현재 head SHA·초안 여부를 읽어 다르면 실패(읽기 실패도 실패, 잡 권한 `pull-requests: read`만), (c) needs 키 목록 확인, (d) 각 needs 결과가 `success`인지. (b)~(d)의 이유는 모두 모아 한 오류와 실행 요약에 적는다.
 
 기존 잡의 단계·matrix·체크 이름은 바꾸지 않았다. 로컬 검사:
 
