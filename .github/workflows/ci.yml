@@ -184,8 +184,13 @@ jobs:
   # - `always()`: 앞 잡이 실패·건너뜀·취소여도 반드시 돌아 실패로 보고한다. `!cancelled()`를
   #   쓰면 취소된 실행에서 이 잡이 건너뛰어져 "성공"으로 보고되므로 쓰지 않는다. 짧은 셸만
   #   돌고 checkout이 없어 always()의 멈춤 위험이 없다.
-  # - 초안 PR이면 실패한다. 초안에서 성공으로 두면 검토 준비 직후 새 실행이 잡히기 전이나
-  #   실행이 만들어지지 않을 때 전체 CI 없이 병합할 수 있는 틈이 생긴다.
+  # - 초안 PR이면 "CI 미검증(초안)"으로 실패한다. Actions 잡의 결론은 success·failure·
+  #   cancelled·skipped뿐이고 skipped는 성공으로 계산되므로, 통과로 보이지 않는 결론은
+  #   failure뿐이다. 초안에서 성공으로 두면 검토 준비 직후 새 실행이 잡히기 전이나 실행이
+  #   만들어지지 않을 때 전체 CI 없이 병합할 수 있는 틈이 생긴다.
+  # - PR이면 판정 시점에 PR의 현재 head SHA와 초안 여부를 API로 다시 읽는다. 이 실행이
+  #   검사한 SHA가 최신 head가 아니거나 그 사이 초안으로 바뀌었으면 실패한다. 필수 검사는
+  #   원래 최신 head SHA의 체크만 보지만, 낡은 실행의 통과가 화면에 남지 않게 한다.
   # - needs 목록이 바뀌면(잡을 빼면) 실패한다. 새 무거운 잡을 추가하면 needs와 아래
   #   expected를 함께 고친다.
   gate:
@@ -194,27 +199,57 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      pull-requests: read
     steps:
       - name: 전체 검사 결과 확인
         env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RUN_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           IS_DRAFT: ${{ github.event.pull_request.draft }}
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
+          summary() { echo "$1" >>"$GITHUB_STEP_SUMMARY"; }
+          echo "검사한 SHA: $RUN_HEAD_SHA ($EVENT_NAME)"
+          echo "잡 결과: $(jq -c 'map_values(.result)' <<<"$NEEDS_JSON")"
+
           if [ "$EVENT_NAME" = "pull_request" ] && [ "$IS_DRAFT" = "true" ]; then
-            echo "::error title=초안 PR::초안(draft) PR이라 전체 CI를 돌리지 않았습니다. 검증이 필요하면 PR을 'Ready for review'로 바꾸세요."
+            echo "::error title=CI 미검증(초안)::초안(draft) PR이라 전체 CI를 돌리지 않았습니다. 이 커밋은 아직 검증되지 않았습니다. 검증하려면 PR을 'Ready for review'로 바꾸세요."
+            summary "## CI 미검증(초안)"
+            summary "초안 PR이라 전체 CI를 돌리지 않았습니다. \`$RUN_HEAD_SHA\`는 아직 검증되지 않았습니다. 'Ready for review'로 바꾸면 전체 CI가 돕니다."
             exit 1
           fi
+
+          reasons=()
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if pr="$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '{head: .head.sha, draft: .draft}')"; then
+              now_head="$(jq -r .head <<<"$pr")"
+              now_draft="$(jq -r .draft <<<"$pr")"
+              [ "$now_head" = "$RUN_HEAD_SHA" ] || reasons+=("최신 head가 아님(지금 head $now_head)")
+              [ "$now_draft" = "false" ] || reasons+=("판정 시점에 초안으로 바뀜")
+            else
+              reasons+=("PR 상태를 읽지 못함")
+            fi
+          fi
+
           expected='["sidecar","test","website"]'
           actual="$(jq -c 'keys' <<<"$NEEDS_JSON")"
-          if [ "$actual" != "$expected" ]; then
-            echo "::error title=needs 불일치::CI gate가 기다리는 잡 목록이 바뀌었습니다: $actual (기대 $expected)"
+          [ "$actual" = "$expected" ] || reasons+=("기다리는 잡 목록이 바뀜: $actual (기대 $expected)")
+          while IFS= read -r line; do
+            [ -n "$line" ] && reasons+=("성공하지 않은 잡 $line")
+          done < <(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"' <<<"$NEEDS_JSON")
+
+          if [ "${#reasons[@]}" -gt 0 ]; then
+            joined="$(printf '%s; ' "${reasons[@]}")"
+            echo "::error title=전체 CI 미통과::$joined"
+            summary "## 전체 CI 미통과"
+            for r in "${reasons[@]}"; do summary "- $r"; done
             exit 1
           fi
-          not_success="$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"' <<<"$NEEDS_JSON")"
-          if [ -n "$not_success" ]; then
-            echo "::error title=전체 CI 미통과::성공하지 않은 잡: $(echo "$not_success" | tr '\n' ' ')"
-            exit 1
-          fi
-          echo "전체 CI 통과: $(jq -c 'map_values(.result)' <<<"$NEEDS_JSON")"
+          echo "전체 CI 통과: $RUN_HEAD_SHA"
+          summary "## 전체 CI 통과"
+          summary "\`$RUN_HEAD_SHA\`: website·test·sidecar 모두 success"
