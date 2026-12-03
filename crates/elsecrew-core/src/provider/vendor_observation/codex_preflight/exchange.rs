@@ -1010,7 +1010,7 @@ mod tests {
             (Some(("credentials", json!({}))), Some("unexpected: credentials")),
             (Some(("credentials", json!({"inject":"PRIVATE"}))), Some("unexpected: credentials")),
             (Some(("credentials", json!("PRIVATE"))), Some("unexpected: credentials")),
-            (Some(("future_field", Value::Null)), Some("unexpected: future_field")),
+            (Some(("future_field", Value::Null)), Some("unknown policy entries: 1")),
         ] {
             let mut flow = PreflightExchange::with_named_permission(
                 &ExpectedProfile {
@@ -1051,7 +1051,7 @@ mod tests {
                     assert_eq!(flow.state(), PreflightState::Failed);
                     assert_eq!(flow.diagnostic_stage(), "effective filesystem or network policy");
                     assert_eq!(flow.diagnostic_detail(), refused);
-                    assert!(!flow.diagnostic_detail().unwrap().contains("PRIVATE"));
+                    assert!(["PRIVATE", "future_field", "inject"].iter().all(|secret| !flow.diagnostic_detail().unwrap().contains(secret)));
                 } else {
                     assert_eq!(accepted.unwrap(), PreflightState::Checking, "{extra:?}");
                     assert_eq!(flow.diagnostic_detail(), None);

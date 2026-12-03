@@ -8,6 +8,7 @@ test("a refused Codex permission policy is told apart from other model list fail
   for (const message of [
     "Error invoking remote method 'm5:models:v1': Error: requestBlocked: Codex preflight failed at effective filesystem or network policy",
     "Error invoking remote method 'm5:models:v1': Error: requestBlocked: Codex preflight failed at effective filesystem or network policy (unexpected: credentials)",
+    "Error invoking remote method 'm5:models:v1': Error: requestBlocked: Codex preflight failed at effective filesystem or network policy (unknown policy entries: 2)",
   ]) assert.equal(isCodexPolicyMismatch(new Error(message)), true);
   for (const message of [
     "requestBlocked: Codex preflight failed at model catalog schema or effort",

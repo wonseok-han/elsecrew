@@ -143,45 +143,49 @@ fn normalized_policy(value: &Value) -> Option<Value> {
     Some(normalized)
 }
 
-/// Diagnostic only, never an admission decision: top-level policy key names
-/// (no values, no paths) that differ from the expected policy, e.g.
-/// `unexpected: credentials` for a key the app does not know or a known
-/// default carrying a value. A name that is not a plain lowercase field
-/// identifier is reported as `?` so nothing from the report leaks through.
+/// Top-level permission profile field names published by Codex itself
+/// (`PermissionProfileToml` in openai/codex `codex-rs/config/src/permissions_toml.rs`,
+/// `rust-v0.173.0-alpha.4.1`; `credentials` from openai/codex#62358). Only
+/// these names may appear in a diagnostic. Diagnostic wording only: this list
+/// grants nothing and is not consulted by the policy comparison.
+const DOCUMENTED_POLICY_KEYS: &[&str] = &[
+    "credentials",
+    "description",
+    "extends",
+    "filesystem",
+    "network",
+    "workspace_roots",
+];
+
+/// Diagnostic only, never an admission decision: which top-level policy
+/// entries differ from the expected policy, without values or paths, e.g.
+/// `unexpected: credentials` for a documented field carrying a value.
+/// A key outside `DOCUMENTED_POLICY_KEYS` is never named: it is only counted
+/// as `unknown policy entries: N`, so a report cannot echo its name.
 pub(super) fn policy_mismatch_summary(value: &Value, expected: &Value) -> Option<String> {
-    let name = |key: &str| {
-        if !key.is_empty() && key.len() <= 64 && key.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_') {
-            key.to_owned()
-        } else {
-            "?".to_owned()
-        }
-    };
-    let list = |mut names: Vec<String>| {
-        names.sort();
-        names.dedup();
-        let more = names.len().saturating_sub(8);
-        names.truncate(8);
-        if more > 0 {
-            names.push(format!("+{more}"));
-        }
-        names.join(", ")
-    };
+    let documented = |key: &str| DOCUMENTED_POLICY_KEYS.contains(&key);
     let Some(normalized) = normalized_policy(value) else {
         return Some("policy shape".into());
     };
     let (Some(observed), Some(expected)) = (normalized.as_object(), expected.as_object()) else {
         return Some("policy shape".into());
     };
-    let unexpected: Vec<_> = observed.keys().filter(|key| !expected.contains_key(*key)).map(|key| name(key)).collect();
-    let differs: Vec<_> = expected.iter()
+    let extra = observed.keys().filter(|key| !expected.contains_key(*key));
+    let unexpected: Vec<&str> = extra.clone().map(String::as_str).filter(|key| documented(key)).collect();
+    let unknown = extra.filter(|key| !documented(key)).count();
+    // Expected keys come from this app's own policy; still name only documented ones.
+    let differs: Vec<&str> = expected.iter()
         .filter(|(key, value)| observed.get(*key) != Some(*value))
-        .map(|(key, _)| name(key)).collect();
+        .map(|(key, _)| key.as_str()).filter(|key| documented(key)).collect();
     let mut parts = Vec::new();
     if !unexpected.is_empty() {
-        parts.push(format!("unexpected: {}", list(unexpected)));
+        parts.push(format!("unexpected: {}", unexpected.join(", ")));
+    }
+    if unknown > 0 {
+        parts.push(format!("unknown policy entries: {unknown}"));
     }
     if !differs.is_empty() {
-        parts.push(format!("differs: {}", list(differs)));
+        parts.push(format!("differs: {}", differs.join(", ")));
     }
     (!parts.is_empty()).then(|| parts.join("; "))
 }
@@ -472,7 +476,7 @@ mod tests {
                 let mut observed = codex_0_173_observed(home, workspace);
                 observed[key] = value;
                 assert!(!matches_policy(&observed, &policy), "{key}");
-                assert_eq!(policy_mismatch_summary(&observed, &policy), Some(format!("unexpected: {key}")));
+                assert_eq!(policy_mismatch_summary(&observed, &policy).as_deref(), Some("unknown policy entries: 1"));
             }
         }
         // Existing limits are not relaxed: a set default, a wider rule or
@@ -516,8 +520,16 @@ mod tests {
             observed[format!("extra_{index:02}")] = Value::Null;
         }
         let summary = policy_mismatch_summary(&observed, &policy).unwrap();
-        assert!(!summary.contains("PRIVATE") && !summary.contains('/'), "{summary}");
-        assert_eq!(summary, "unexpected: ?, extra_00, extra_01, extra_02, extra_03, extra_04, extra_05, extra_06, +5");
+        assert!(!summary.contains("PRIVATE") && !summary.contains('/') && !summary.contains("extra_"), "{summary}");
+        assert_eq!(summary, "unknown policy entries: 14");
+        // Lowercase, plausible field names are not echoed either: only documented ones are.
+        let mut plausible = codex_0_173_observed(home, workspace);
+        plausible["credentials"] = json!({"inject":"PRIVATE"});
+        plausible["private_field_sentinel"] = Value::Null;
+        plausible["network"]["enabled"] = json!(true);
+        let summary = policy_mismatch_summary(&plausible, &policy).unwrap();
+        assert_eq!(summary, "unexpected: credentials; unknown policy entries: 1; differs: network");
+        assert!(!summary.contains("private_field_sentinel") && !summary.contains("inject"));
         assert_eq!(policy_mismatch_summary(&json!("x"), &policy).as_deref(), Some("policy shape"));
         assert_eq!(policy_mismatch_summary(&json!({"filesystem":"x","network":{}}), &policy).as_deref(), Some("policy shape"));
     }

@@ -2,6 +2,19 @@
 
 최신 macOS visible combined 측정(2026-11-10, HEAD1ebf8383)은 유휴441.58MiB만400MiB 기준을 초과했다. 최대746.36MiB·잔류증분33.34MiB·입력29.7ms·main/renderer long-task35.653/55ms는 이번 단회에서 기준 이내다. 진단 FAIL이며 전체G6/10회 반복 통과는 아니다. 시험 앱/임시 프로젝트는 정리했다. 유휴 예산은 사용자 승인으로512MiB로 변경했으며 과거 FAIL은 보존한다. Windows 후보076e23a0 추가CI 승인·실제 재검증 및 최종 통합·출시 검증이 남는다.
 
+### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — Codex 0.173 호환 v2: 진단에 공개 명세 키만 이름 표시 (`orca/ade-codex-0173-compat-v2`, 기준 e59f7b8f, 미push)
+
+- 독립 검토 결과: e59f7b8f의 권한 비교 동등성은 PASS였다. 보완 요청은 진단 정제 1건이었다. 미지 키 이름이 소문자 식별자면 그대로 진단에 나왔다.
+- 수정:
+  - `named_config.rs` `DOCUMENTED_POLICY_KEYS`에 openai/codex `PermissionProfileToml` 공개 필드만 넣었다(`credentials`·`description`·`extends`·`filesystem`·`network`·`workspace_roots`). 진단에는 이 이름들만 나온다.
+  - 그 밖의 키는 이름 없이 `unknown policy entries: N`으로 개수만 남긴다.
+  - 권한 비교(`normalized_policy`/`matches_policy`)와 실행 관문은 바꾸지 않았다.
+  - sidecar 실패 조립은 `accept_failure`로 분리했다. 동작은 같고, 시험할 수 있게 하려는 목적이다.
+- 시험:
+  - core 278+3 통과.
+  - sidecar `provider_preflight_session`·`provider_permission_probe` 18 통과. 새 시험 `policy_refusal_text_never_names_undocumented_keys`는 main 로그와 화면에 그대로 가는 오류 문구에 미지 키 이름·값·경로가 없음을 확인한다.
+  - 프런트 판정기 시험 통과.
+
 ### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — Codex 0.173 호환: 권한 정책 최상위 `credentials:null`만 중립으로 인정 (`orca/ade-codex-0173-compat`, 기준 cfb92015, 미push·독립 검토 전)
 
 - 발단: PR #30 미리보기(e45fa933)에서 Codex 연결 뒤 모델 목록과 Codex 사용량이 실패했다. 로그에는 `m5:models:v1` → `requestBlocked: Codex preflight failed at effective filesystem or network policy`가 남았다.
