@@ -144,14 +144,54 @@ app.whenReady().then(async () => {
     await ${waitFor("!document.querySelector('.m5-preferences-content .m5-notice button').disabled", "defaults retry available")};
     window.m5SmokeDefaultsReady = true;
     document.querySelector('.m5-preferences-content .m5-notice button').click();
-    await ${waitFor("document.querySelector('.m5-settings-inline') && window.m5SmokeModelQueries.includes('codex') && document.querySelector('#m5-role-editor select')", "automatic catalog without project or chat")};
+    // Both agents are still not connected: the list is not asked for (the
+    // engine would refuse it), and the screen says why and where to connect.
+    const modelState = () => document.querySelector('#m5-role-editor .m5-role-models')?.dataset.state;
+    const roleConnect = () => document.querySelector('#m5-role-editor .m5-role-models .m5-role-connect');
+    const refreshModels = () => [...document.querySelectorAll('.m5-role-team-tools button')].find(button => button.textContent === '모델 목록 새로고침' || button.textContent === '처리 중…');
+    const connectAgent = window.m5SmokeConnect;
+    // A connected agent's sign-in is checked by itself; the checks the connections
+    // below cause are set aside afterwards (the agents page asserts on its own).
+    const loginsBeforeModels = window.m5SmokeLoginRequests.length;
+    await ${waitFor("document.querySelector('.m5-settings-inline') && document.querySelector('#m5-role-editor select') && modelState() === 'notConnected'", "role models wait for a connection")};
+    if (window.m5SmokeModelQueries.length) throw new Error('model list requested for an agent that is not connected: ' + window.m5SmokeModelQueries.join());
+    if (!roleConnect() || roleConnect().textContent !== '연결하기' || roleConnect().disabled) throw new Error('not-connected models offer no way to connect');
+    if (!document.querySelector('#m5-role-editor .m5-role-models').textContent.includes('Codex')) throw new Error('not-connected notice does not name the agent');
+    if (!document.querySelectorAll('#m5-role-editor select')[1].disabled || !refreshModels()?.disabled) throw new Error('a list that must fail can still be asked for');
+    ${capture("01a-roles-not-connected")}
+    await connectAgent('codex', true);
+    await ${waitFor("window.m5SmokeModelQueries.includes('codex') && modelState() === 'ready'", "automatic catalog once connected, without project or chat")};
     await ${waitFor("[...document.querySelectorAll('#m5-role-editor select')][1]?.options.length === 3", "model choices populated")};
+    if (roleConnect()) throw new Error('connected agent still offers to connect');
     if ([...document.querySelectorAll('.m5-preferences-layout nav button')].some(button => button.disabled) || document.querySelector('.m5-settings-inline > header button')) throw new Error('role editor traps navigation');
     if (document.querySelectorAll('.m5-team-select').length !== 5) throw new Error('default team is missing coordinator or four members');
     const initialModel = document.querySelectorAll('#m5-role-editor select')[1];
     if (initialModel.value !== 'test-model' || initialModel.disabled) throw new Error('catalog replaced or disabled saved model');
+    ${capture("01b-roles-ready")}
+    // A failed refresh shows its cause and a retry; the list already shown stays usable.
+    window.m5SmokeModelFailure = 'synthetic catalog failure';
+    refreshModels().click();
+    await ${waitFor("modelState() === 'failed'", "failed model list")};
+    const failedNotice = document.querySelector('#m5-role-editor .m5-role-models');
+    if (failedNotice.getAttribute('role') !== 'alert' || !failedNotice.querySelector('details pre')?.textContent.includes('synthetic catalog failure')) throw new Error('model list failure hides its cause');
+    if (document.querySelectorAll('#m5-role-editor select')[1].disabled) throw new Error('a failed refresh took away the list already shown');
+    ${capture("01c-roles-failed")}
+    window.m5SmokeModelFailure = null;
+    const retries = window.m5SmokeModelQueries.length;
+    [...failedNotice.querySelectorAll('button')].find(button => button.textContent === '다시 시도').click();
+    await ${waitFor("modelState() === 'ready' && window.m5SmokeModelQueries.length > retries", "retry after a failed model list")};
+    // The Claude Code member: its agent is not connected yet, so nothing is asked for.
     document.querySelectorAll('.m5-team-select')[3].click();
-    await ${waitFor("window.m5SmokeModelQueries.includes('claude-code')", "Claude automatic catalog")};
+    await ${waitFor("modelState() === 'notConnected' && document.querySelector('#m5-role-editor .m5-role-models').textContent.includes('Claude Code')", "Claude member waits for a connection")};
+    if (window.m5SmokeModelQueries.includes('claude-code')) throw new Error('Claude list requested before it was connected');
+    // '연결하기' opens the agents page on that agent; the team page asks nothing (no edits).
+    roleConnect().click();
+    await ${waitFor("!document.querySelector('.m5-settings-inline') && document.querySelector('[aria-label=\"Claude Code 연결\"]')?.getClientRects().length > 0", "connect opens the agents page")};
+    document.querySelectorAll('.m5-preferences-layout nav button')[3].click();
+    await ${waitFor("document.querySelectorAll('.m5-team-select').length === 5", "back to team roles")};
+    await connectAgent('claude-code', true);
+    document.querySelectorAll('.m5-team-select')[3].click();
+    await ${waitFor("window.m5SmokeModelQueries.includes('claude-code') && modelState() === 'ready'", "Claude automatic catalog")};
     document.querySelectorAll('.m5-preferences-layout nav button')[0].click();
     await ${waitFor("!document.querySelector('.m5-settings-inline')", "close model settings")};
     window.m5SmokeDefaultsRevision = 1;
@@ -162,6 +202,10 @@ app.whenReady().then(async () => {
     // settings-draft.ts): leaving asks nothing.
     await ${waitFor("!document.querySelector('.m5-settings-inline')", "a suggested default leaves without asking")};
     if (document.querySelector('.m5-settings [role=alertdialog]')) throw new Error('a suggested default was counted as an unsaved edit');
+    // The agents page below starts from no connection, as before this check.
+    await connectAgent('codex', false);
+    await connectAgent('claude-code', false);
+    window.m5SmokeLoginRequests.splice(loginsBeforeModels, Infinity, ...window.m5SmokeLoginRequests.slice(loginsBeforeModels).filter(r => r.action !== 'check'));
     window.m5SmokeDefaultsRevision = 2;
     document.querySelector('.m5-app-settings > header button').click();
     await ${waitFor("document.querySelector('.m5-app-settings').hidden", "leave failed settings")};
@@ -175,7 +219,7 @@ app.whenReady().then(async () => {
     await ${waitFor("document.querySelector('[aria-label=\"Codex connection\"]')?.getClientRects().length > 0", "agent settings visible")};
     if (document.querySelector('.m5-app-settings .m5-provider-selection')) throw new Error('settings repeated the first-setup agent selection');
     if (document.querySelector('.m5-app-settings .m5-device-check')) throw new Error('settings repeated the first-setup device check');
-    if (window.m5SmokeLoginRequests.some(r => !["diagnose", "status"].includes(r.action))) throw new Error('agents were checked before an explicit connect');
+    if (window.m5SmokeLoginRequests.some(r => !["diagnose", "status"].includes(r.action))) throw new Error('agents were checked before an explicit connect: ' + JSON.stringify(window.m5SmokeLoginRequests));
     await ${waitFor("[...document.querySelectorAll('[aria-label=\"Codex connection\"] button')].some(b=>b.textContent==='Connect' && !b.disabled)", "explicit connect available")};
     if (window.m5SmokePrematureInstallReads !== 0) throw new Error('installation queried before initial storage admission');
     [...document.querySelectorAll('[aria-label="Codex connection"] button')].find(b=>b.textContent==='Connect').click();
@@ -817,6 +861,18 @@ app.whenReady().then(async () => {
     document.querySelector('.m5-new-chat-button').click();
     await ${waitFor("document.querySelector('.m5-new-chat-dialog').open", "new chat draft dialog")};
     ${capture("15-new-task-dialog")}
+    // The coordinator's agent is not connected: the task cannot start, and the
+    // window says so with a way to connect (not "pick a model", which cannot help).
+    const startSubmit = document.querySelector('.m5-new-chat-dialog [type=submit]');
+    if (startSubmit.disabled) throw new Error('new task blocked while every agent is connected');
+    const startConnect = () => document.querySelector('.m5-new-chat-dialog .m5-new-task-connect');
+    await window.m5SmokeConnect('codex', false);
+    await ${waitFor("startConnect()?.textContent.includes('Codex') && startSubmit.disabled", "new task names the agent to connect")};
+    if (startConnect().getAttribute('role') !== 'alert' || [...startConnect().querySelectorAll('button')].map(button => button.textContent).join() !== '연결하기') throw new Error('new task connection notice has no single connect action');
+    if (document.querySelector('.m5-new-chat-dialog .m5-team-unselected')) throw new Error('new task blames a model while the agent is not connected');
+    ${capture("15b-new-task-not-connected")}
+    await window.m5SmokeConnect('codex', true);
+    await ${waitFor("!startConnect() && !startSubmit.disabled", "new task ready once connected")};
     [...document.querySelectorAll('.m5-new-chat-dialog button')].find(button => button.getAttribute('aria-label') === '이 프로젝트의 팀 역할 바꾸기').click();
     await ${waitFor("document.querySelector('.m5-settings-dialog')?.open && !document.querySelector('.m5-new-chat-dialog').open", "draft to project settings without overlapping modals")};
     [...document.querySelectorAll('.m5-settings button')].find(button => button.textContent === '작성 중인 새 작업으로 돌아가기').click();
@@ -1232,6 +1288,9 @@ app.whenReady().then(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(firstGoal, 'README를 다듬어 줘');
     firstGoal.dispatchEvent(new Event('input', { bubbles: true }));
     ${capture("24-new-task-first")}
+    // Claude Code is not connected after the reload: its member is named on the
+    // team, with a way to connect, without blocking the coordinator's task.
+    if (!document.querySelector('.m5-new-chat-dialog .m5-role-chip-off') || document.querySelector('.m5-new-chat-dialog .m5-new-task-member-connect')?.textContent !== '연결하기' || document.querySelector('.m5-new-chat-dialog .m5-new-task-connect')) throw new Error('a member whose agent is not connected must be named without blocking the task');
     const send = document.querySelector('.m5-new-chat-dialog [type=submit]');
     const confirmBox = document.querySelector('.m5-first-chat-confirm');
     if (send.getBoundingClientRect().bottom > innerHeight || confirmBox.getBoundingClientRect().bottom > send.getBoundingClientRect().top) throw new Error('send or the first-task yes is out of view');

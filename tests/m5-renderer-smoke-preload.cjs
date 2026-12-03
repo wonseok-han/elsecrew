@@ -12,9 +12,21 @@ window.m5SmokeClaudeUsageReads = 0;
 window.m5ClaudeUsage={read:async()=>{window.m5SmokeClaudeUsageReads++;return ({state:"available",usage:{windows:[{id:"primary",usedPercent:12,windowMinutes:300,resetsAt:null},{id:"secondary",usedPercent:27,windowMinutes:10080,resetsAt:null}]},checkedAt:Date.now()});}};
 let smokeConnections = {codex:false,"claude-code":false};
 window.m5SmokeModelQueries = [];
+// Connect or disconnect an agent as the settings page records it (no login here).
+window.m5SmokeConnect = async (runtime, connected) => {
+  await window.m5Projects.request({ action: "setProviderConnection", runtime, connected });
+  window.dispatchEvent(new Event("m5-provider-connections-changed"));
+};
+// A message the next model lists fail with (a provider check that went wrong), or null.
+window.m5SmokeModelFailure = null;
 window.m5Models = { request: async input => {
   if (input.chatId || input.roleId) throw new Error("catalog must not require a chat");
   window.m5SmokeModelQueries.push(input.runtime);
+  // As the engine answers (sidecar require_provider_connection): an agent not
+  // connected in the app gets no list. Every request is recorded above, so a
+  // screen that asks anyway is caught.
+  if (!smokeConnections[input.runtime]) throw new Error("requestBlocked: connect the provider in settings before using it");
+  if (window.m5SmokeModelFailure) throw new Error(window.m5SmokeModelFailure);
   return { schemaVersion:1, runtime:input.runtime, scope:null, usage: input.runtime === "codex" ? {windows:[{id:"primary",usedPercent:31,windowMinutes:300,resetsAt:2000000000}]} : null, models:[
     {modelSelector:"test-model", reasoningEfforts:["medium"]},
     {modelSelector:"new-default", reasoningEfforts:["medium","high"], isDefault:true},

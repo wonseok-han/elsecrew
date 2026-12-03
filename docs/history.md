@@ -2,6 +2,28 @@
 
 최신 macOS visible combined 측정(2026-11-10, HEAD1ebf8383)은 유휴441.58MiB만400MiB 기준을 초과했다. 최대746.36MiB·잔류증분33.34MiB·입력29.7ms·main/renderer long-task35.653/55ms는 이번 단회에서 기준 이내다. 진단 FAIL이며 전체G6/10회 반복 통과는 아니다. 시험 앱/임시 프로젝트는 정리했다. 유휴 예산은 사용자 승인으로512MiB로 변경했으며 과거 FAIL은 보존한다. Windows 후보076e23a0 추가CI 승인·실제 재검증 및 최종 통합·출시 검증이 남는다.
 
+### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — 역할 모델 목록·공급자 연결 안내 수정 (`orca/ade-models-connect-guide`, 기준 feature/ade = main cfb92015)
+
+- 한 일: 아래 조사(같은 날 엔트리)를 바탕으로 오너 승인 범위를 구현했다.
+  - 역할 화면(`role-settings.tsx`): 공급자 연결 상태를 먼저 읽는다. 공용 hook `use-provider-connections.ts`를 쓰고, `first-run.tsx`도 이 hook으로 바꿨다. 모델 칸 아래에 상태 하나만 보여 준다(`.m5-role-models[data-state]`: 연결 확인 중·미연결·불러오는 중·실패·빈 목록·정상). 미연결이면 공급자 이름이 든 안내와 '연결하기' 버튼(설정 › 에이전트 설치·연결, 해당 공급자로 이동)을 보여 준다. 이때 목록 요청은 보내지 않고 새로고침·추천 버튼도 끈다. 실패하면 원인(자세히 보기)과 '다시 시도'를 보여 주며, 이미 보이던 목록은 그대로 쓸 수 있다. 추천 채우기는 연결된 공급자만 묻는다. 저장하지 않은 편집이 있으면 '연결하기'도 닫기와 같은 확인을 거친다.
+  - 새 작업 창(`workbench.tsx`): 시작을 막는 원인을 순수 함수 `model-availability.ts` `newTaskStartCheck`로 가린다. 총괄이나 모델 없는 역할의 공급자가 미연결이면 막는 안내(role=alert)와 '연결하기', 그리고 비활성 보내기를 보여 준다. 팀원만 미연결이면 막지 않고, 팀 칩에 '연결 안 됨'을 붙이고 팀 머리줄에 '연결하기'(작은 버튼)를 둔다. 연결된 공급자의 모델 미선택만 남으면 기존 안내를 쓴다. 미연결 공급자의 목록은 요청하지 않는다.
+  - `withRecommendedModels`: 목록을 읽지 않은 공급자의 역할은 저장된 모델을 유지한다(`hasUsableModel`과 같은 신뢰 기준).
+- 결정: sidecar 연결 관문(`require_provider_connection`)과 연결 승인 흐름은 그대로 두었다. 오류 문자열에서 `providerDisconnected` code를 되살리지 않고, 화면이 연결 상태를 먼저 읽는다. 요청이 거부되면 연결 상태를 다시 읽는다. 막지 않는 팀원 미연결 안내를 배너로 두면 첫 작업 창의 확인 체크가 화면 밖으로 밀려서, 칩 표시와 작은 버튼으로 바꿨다.
+- 시험:
+  - smoke 가짜 bridge(`m5-renderer-smoke-preload.cjs`)가 미연결 공급자의 목록 요청을 실제 sidecar 문구로 거부하게 했다. `m5SmokeConnect`와 `m5SmokeModelFailure`를 추가했다.
+  - `m5-renderer-smoke-runner.cjs`에 단계를 추가했다: 역할 화면 미연결(요청 0건·연결하기·비활성), 연결 후 정상 목록과 저장값 보존, 실패와 다시 시도, Claude 팀원 미연결 → 연결하기 → 설정 이동, 새 작업 창의 막는 미연결 안내, 첫 작업 창에서 팀원만 미연결일 때 막지 않는 안내. 단위 시험 `tests/m5-model-availability.test.mts`도 추가했다.
+  - 수정 전 실패 확인: cfb92015 화면 빌드에서 네 변형이 각각 해당 단계에서 실패했다(미연결 역할, 실패 상태, 새 작업 미연결, 팀원 미연결). 증거는 worktree `models-report/before-fix/`에 있다(커밋하지 않음).
+  - 수정 후: `pnpm build`, `npm test` 1078/1078, `tests/m5-renderer-mount-smoke.mts` dark·light 통과. 상태별 스크린샷은 `models-report/after-fix-{dark,light,states}/`에 있다.
+- 남은 일: PR CI 확인, PM 배정 독립 검증. 실제 계정 연결 상태에서의 확인은 하지 않았다(금지 범위).
+
+### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — 역할별 모델 목록 미표시 조사(읽기 전용, `orca/ade-models-investigate`, 기준 main cfb92015)
+
+- 한 일: 미연결 격리 미리보기에서 모델 목록이 안 나오는 원인을 `m5:models:v1` 경로(main→sidecar client→sidecar 관문→역할 화면·새 작업 화면)로 추적했다. 상세는 worktree의 `MODELS-REPORT.md`(커밋하지 않음)에 있다. 코드는 변경하지 않았다.
+- 판정: sidecar가 미연결 공급자의 목록 요청을 거부하는 것(`lib.rs:2593-2600`, `providerDisconnected`)은 의도한 계약이며 카탈로그 결함이 아니다. 화면 처리는 결함이다. `role-settings.tsx`는 연결 상태를 읽지 않고 요청해, 실패하면 일반 오류 한 줄만 보여 준다. 연결 화면 버튼은 없고 비활성 select만 남는다. 새로고침·추천 버튼은 활성이다. 새 작업 화면은 "팀 역할에서 모델을 고르면 시작" 안내와 비활성 보내기 버튼으로 사용자를 막는다(`workbench.tsx:1098`, `:1126`). `provider-usage.tsx`는 이미 `readConnections()`를 먼저 읽고 `notConnected`로 표시하므로, 이 패턴을 재사용하면 된다.
+- 시험 공백: `tests/m5-renderer-smoke-preload.cjs`의 `m5Models` 가짜 bridge는 두 공급자 모두 미연결이어도 목록을 돌려준다. 실제 sidecar와 달라 미연결 화면은 어떤 시험에서도 확인되지 않는다.
+- 검증: 모델/팀 단위 시험 30/30, `pnpm build`, `tests/m5-renderer-mount-smoke.mts` 3/3(연결 상태 정상 흐름), sidecar 연결 관문 시험 1개가 모두 통과했다. 포트를 쓰지 않는 오프라인 캡처(숨은 창, 가짜 bridge)로 미연결과 연결 화면을 비교했고, 증거는 worktree `models-report/`에 있다. 오너 미리보기(PGID 50662)는 건드리지 않았다.
+- 다음 할 일(승인 필요): 역할 화면에 미연결·로딩·빈 목록 상태 구분과 연결 화면 버튼 추가, 새 작업 배너를 연결 안내로 교체, smoke 가짜 bridge를 실제 거부와 맞추고 미연결 화면 검사 추가. 예상 제품 코드 약 100~160줄, 시험 약 40~80줄이다.
+
 ### 2026-12-01 · by Claude Opus 5.5 (claude-opus-5-5) — PR #28 Codex 4차 확인(시드 계획 파일 링크) 반영: 파일·폴더 생성 지점 전수 정리 (`orca/ade-read-latency-ledger`)
 4차 확인 `/private/tmp/elsecrew-pr28-r4.6bBlrT/REVIEW-pr28-r4.md`(대상 2e43af61). 측정 도구의 새 설계는 통과. 남은 차단: Rust 시드가 끝에 `seed.json`을 `std::fs::write`로 열어 생성 중 놓인 링크를 따라 외부 파일을 덮어썼다. 지시대로 두 파일의 생성·쓰기 지점을 모두 나열해 고쳤다(git 자식 프로세스 제외).
 
@@ -461,6 +483,7 @@ PR #18 머지(68503092) 뒤 WIP(afaaa370)를 그 위로 옮겨 이어 갔다. �
 - 위저드 6단계: 에이전트 선택 → 진단 → 설치 → 로그인 → 첫 프로젝트 → 졸업식
 - 주요 모듈: 기존 Tauri `src-tauri/src/`, 공용 Rust `crates/elsecrew-{core,protocol,sidecar}`, M5 셸 `electron/`과 작업대 `src/m5/`
 ## 핵심 결정·발견 (고정 — 재조사 방지)
+- **모델 목록과 공급자 연결(2026-12-03)**: sidecar는 앱 연결 설정이 꺼진 공급자의 `agent.getModelChoices`·`getCapabilities`·`run.startAgent`를 `providerDisconnected`로 거부한다(`lib.rs` `require_provider_connection`). sidecar client 오류 문자열에는 `requestBlocked: …`만 남아 code가 사라진다. 그래서 화면은 `useProviderConnections`(readConnections + `CONNECTIONS_CHANGED`)로 연결을 먼저 읽고, 미연결 공급자에는 요청하지 않는다. renderer smoke 가짜 bridge도 같은 거부를 흉내 내므로, 목록이 필요한 smoke 단계는 `window.m5SmokeConnect(runtime, true)`로 먼저 연결해야 한다. 연결되면 앱이 로그인 확인("check")을 스스로 보낸다.
 - **시험 안정성 함정(2026-11-27, ADE 안정화 B)**
   - flock은 열린 파일에 붙고, 같은 프로세스가 `pre_exec`(fork→exec)로 띄우는 자식은 exec 전까지 모든 열린 파일을 복사해 쥔다. 잠금 판단 직후 닫아도 자식 쪽 복사본이 잠금을 잠깐 유지한다. 그래서 복구 판단의 잠금(`lock_exclusive`)은 바쁘면 100ms 다시 묻고서야 "살아 있는 주인"으로 본다. 새 잠금 판단을 만들 때도 같은 방식을 쓴다. 실행 경로 전부를 posix_spawn으로 바꾸는 것은 범위가 커서 하지 않았다.
   - 세션 줄 읽기는 큰 줄 자리가 없으면 128KiB 경계에서 멈춘다(`provider_login_io`). 읽기 한 번이 경계를 넘으면 자리 검사를 건너뛴 채 줄이 끝날 수 있었다.
