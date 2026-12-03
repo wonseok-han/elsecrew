@@ -2,6 +2,14 @@
 
 최신 macOS visible combined 측정(2026-11-10, HEAD1ebf8383)은 유휴441.58MiB만400MiB 기준을 초과했다. 최대746.36MiB·잔류증분33.34MiB·입력29.7ms·main/renderer long-task35.653/55ms는 이번 단회에서 기준 이내다. 진단 FAIL이며 전체G6/10회 반복 통과는 아니다. 시험 앱/임시 프로젝트는 정리했다. 유휴 예산은 사용자 승인으로512MiB로 변경했으며 과거 FAIL은 보존한다. Windows 후보076e23a0 추가CI 승인·실제 재검증 및 최종 통합·출시 검증이 남는다.
 
+### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — CI 내부 잡 판정 계약 복원 (PR #31, 로컬 커밋만)
+PR #31(head 77c1f43d) 독립 검토: 이벤트별 gate 이름 분리는 PASS. 재사용 workflow로 옮기며 "website·test·sidecar 세 잡이 정확히 있고 각각 success" 판정이 사라져 바깥 gate가 호출 잡 `checks` result만 보게 된 점을 지적받아 그 계약만 복원했다. 상세 `docs/proposals/CI-TRIGGER-DESIGN.md` §0.2·§3.2-3·§5·§10.3.
+
+- **77c1f43d 최종 실행(앞 엔트리에 못 적은 것)**: run 47049335473(workflow `CI`, pull_request) `checks / …` 7잡 모두 success, `CI gate (PR)` success, GitGuardian success, `CLEAN`.
+- **복원**: `ci-checks.yml`에 내부 판정 잡 `verdict`(`needs: [website, test, sidecar]`, `if: always()`, needs 키 정확히 세 개 + 각 success일 때만 통과)와 `workflow_call` 출력 `verdict`. `CI gate (PR)`·`CI gate (push)`는 `checks` result success에 더해 출력 `verdict == "success"`를 요구(빈 값·failure는 실패). 초안 건너뜀·gate 이름 분리·판정 시점 PR 재확인은 그대로.
+- **로컬 검증**: actionlint 오류 0, 세 판정 셸 shellcheck 0, `npm test` 1072/1072, 모의 27경우 기대대로(내부: 성공 0 / 실패·취소·건너뜀·초안·키 누락·키 추가 1. 바깥 두 gate: 성공 0 / 실패·취소·건너뜀·키 누락·키 추가·초안·"호출 잡 success인데 출력 없음·failure" 1, PR은 최신 head 아님도 1).
+- **push 안 함**: 변경 범위 독립 검토 뒤 push. 새 CI·병합·보호 적용 없음. T8~T10 미시험 그대로.
+
 ### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — CI 판정 잡 이름 분리(독립 검토 반영, PR #31)
 PR #31(head 74833d1e) 독립 검토 PASS 뒤 보완 지시. 상세는 `docs/proposals/CI-TRIGGER-DESIGN.md` §0.2·§3.2·§3.4·§5·§10.
 

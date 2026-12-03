@@ -28,6 +28,7 @@
   - `CI gate (push)`: workflow `CI push`(`.github/workflows/ci-push.yml`), `main`·`feature/ade` push와 `workflow_dispatch`로만 돈다. 그 실행 SHA의 잡 결과만으로 판정.
   - 무거운 검사(`website`·`test`·`sidecar`)는 재사용 workflow `CI checks`(`.github/workflows/ci-checks.yml`, `workflow_call`)로 옮겨 두 workflow가 같은 정의를 부른다. 잡 정의는 main의 `ci.yml`과 한 글자도 다르지 않다(diff 확인).
 - **workflow 파일을 나눈 이유**: 한 workflow 안에 두 gate를 두고 잡 수준 `if`로 고르면, 고르지 않은 gate가 그 실행에 "skipped" 체크로 남는다. skipped는 성공으로 계산되므로, 예를 들어 `feature/ade` push 실행이 남긴 skipped `CI gate (PR)`가 같은 SHA를 head로 둔 PR(`feature/ade`→`main`)의 필수 검사를 채울 수 있다. 파일을 나누면 push 실행에는 `CI gate (PR)` 체크가 아예 생기지 않는다.
+- **잡 판정 계약 복원(3차 검토, 2026-12-03)**: 재사용 workflow로 옮기면서 "website·test·sidecar 세 잡이 정확히 있고 각각 success" 판정이 사라져, 바깥 gate는 호출 잡 `checks`의 result 하나만 보게 됐다. 호출 잡 result만으로는 안쪽 잡 구성 변화나 안쪽 판정이 건너뛴 경우를 확신할 수 없다. `ci-checks.yml`에 내부 판정 잡 `verdict`(체크 이름 `checks / verdict`)를 하나 두어 옛 계약을 그대로 판정하고, 그 결과를 `workflow_call` 출력 `verdict`로 내보낸다. `CI gate (PR)`·`CI gate (push)`는 `checks` result가 success이고 **출력 `verdict`가 정확히 `"success"`** 일 때만 통과한다.
 - **체크 이름 변화**: 무거운 검사의 체크 이름은 재사용 workflow를 부르는 잡 이름이 앞에 붙는다(예상: `checks / website`, `checks / test (macos-latest)`, `checks / sidecar (macos, chat)`). 필수로 두지 않으므로 보호에는 영향이 없다. 실제 이름은 §10.2에서 확인한다.
 
 ## 1. 현재 상태 (읽기 전용 확인, 2026-12-03)
@@ -121,7 +122,7 @@
 
 1-1. **PR 판정 이름은 PR 실행에서만 생긴다.** `CI gate (PR)`를 내는 workflow는 `pull_request` 트리거만 갖고, push·수동 실행은 다른 workflow(`CI push`)라 이 이름의 체크(성공·실패·skipped 어느 것도)를 만들지 않는다(§0.2). ruleset에 앱(15368)을 지정해 다른 앱이나 사람이 같은 이름의 commit status를 올려도 인정하지 않게 한다.
 2. **`CI gate (PR)`는 절대 건너뛰지 않는다.** `if: ${{ always() }}`. `!cancelled()`를 쓰면 취소된 실행에서 이 잡의 조건이 거짓이 돼 건너뛰고, 건너뜀은 "Success"라 취소로 보호를 우회할 수 있다. `always()`는 취소 중에도 돌아(위 cancellation 문서) `needs` 결과 `cancelled`를 보고 실패한다. 이 잡은 checkout 없이 짧은 셸만 돌아 문서가 경고한 `always()`의 멈춤 위험이 없다.
-3. **판정 잡은 `needs`의 결과가 정확히 `success`인지 본다**(`skipped`·`cancelled`·`failure`는 모두 실패). 재사용 workflow를 부르는 잡 `checks` 하나를 기다리며, 그 결과는 안의 잡이 모두 성공해야 `success`다. `needs` 키 목록이 `["checks"]`가 아니면 실패한다.
+3. **잡 판정은 두 겹이다.** (안) `ci-checks.yml`의 `verdict` 잡(`needs: [website, test, sidecar]`, `if: always()`)이 needs 키가 정확히 `["sidecar","test","website"]`이고 각 result가 `success`일 때만 통과하고 출력 `verdict=success`를 남긴다(`failure`·`cancelled`·`skipped`·키 누락·키 추가는 실패, 출력 `failure`). (밖) `CI gate (PR)`·`CI gate (push)`는 needs 키가 정확히 `["checks"]`, `checks` result가 `success`, **`checks` 출력 `verdict`가 `"success"`** 인지 모두 본다. 호출 잡 result만 보면 안쪽 판정이 돌지 않았거나 건너뛰었을 때도 성공으로 보일 수 있어 출력을 직접 확인한다. 출력이 비어 있으면(안쪽 판정이 돌지 않음) 실패다.
 4. **초안 PR이면 `CI gate (PR)`가 실패한다.** 초안에서 성공으로 두면, Ready 전환 직후 새 실행이 아직 만들어지기 전이나 실행이 만들어지지 않는 장애 때 "최신 suite = 초안 때의 통과"가 남아 전체 CI 없이 병합할 수 있다. 실패로 두면 그 틈이 없다. 초안은 어차피 병합할 수 없어 빨간 X는 표시상의 비용이다.
 5. **워크플로 수준 paths 필터를 넣지 않는다.** 넣으면 필수 체크가 Pending으로 남는다(막힘 방향이지만 사용성 문제).
 6. **ruleset의 우회 허용자(bypass actors)를 비워 둔다.** 관리자도 필수 검사를 건너뛰지 못하게 한다. GitGuardian은 외부 앱이라 Actions 트리거 변경과 무관하게 그대로 돈다(PR #31의 초안·중간 SHA 포함 모든 SHA에서 success 관측).
@@ -179,15 +180,38 @@ workflow 세 파일(다른 workflow는 그대로):
 
 | 파일 | workflow 이름 | 트리거 | 잡 |
 | --- | --- | --- | --- |
-| `.github/workflows/ci-checks.yml` (새) | `CI checks` | `workflow_call`만 | `website`, `test`(macOS·Windows), `sidecar`(macOS 4묶음). main의 `ci.yml` 잡 정의와 동일 |
+| `.github/workflows/ci-checks.yml` (새) | `CI checks` | `workflow_call`만 | `website`, `test`(macOS·Windows), `sidecar`(macOS 4묶음, main의 `ci.yml` 잡 정의와 동일) + 내부 판정 `verdict`. 출력 `verdict` |
 | `.github/workflows/ci.yml` (바꿈) | `CI` | `pull_request` types `[opened, synchronize, reopened, ready_for_review, converted_to_draft]` | `checks`(`if: !draft`, `uses: ./.github/workflows/ci-checks.yml`), `gate` = **`CI gate (PR)`** |
 | `.github/workflows/ci-push.yml` (새) | `CI push` | `push: [main, feature/ade]`, `workflow_dispatch` | `checks`(`uses`), `gate` = **`CI gate (push)`** |
 
 - `CI`의 concurrency는 §4.1. `workflow_dispatch`는 기본 브랜치에 들어간 뒤부터 버튼이 생긴다([Manually running a workflow](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)).
-- `CI gate (PR)`(`needs: [checks]`, `if: always()`, ubuntu, 5분, 권한 `pull-requests: read`만) 판정 순서: (a) `pull_request`가 아니면 실패, (b) 이벤트가 초안이면 `CI 미검증(초안)`으로 실패, (c) `gh api`로 PR의 현재 head SHA·초안 여부를 읽어 이 실행의 head와 다르거나 초안이면 실패(읽기 실패도 실패), (d) needs 키가 `["checks"]`인지, (e) `checks` 결과가 `success`인지. (c)~(e)의 이유는 모두 모아 한 오류와 실행 요약에 적는다.
-- `CI gate (push)`(`needs: [checks]`, `if: always()`, ubuntu, 5분, 기본 권한): 이벤트가 push·workflow_dispatch인지, needs 키, `checks` 결과만 본다. PR을 읽지 않고 그 실행의 `github.sha` 결과로만 판정한다.
+- `CI gate (PR)`(`needs: [checks]`, `if: always()`, ubuntu, 5분, 권한 `pull-requests: read`만) 판정 순서: (a) `pull_request`가 아니면 실패, (b) 이벤트가 초안이면 `CI 미검증(초안)`으로 실패, (c) `gh api`로 PR의 현재 head SHA·초안 여부를 읽어 이 실행의 head와 다르거나 초안이면 실패(읽기 실패도 실패), (d) needs 키가 `["checks"]`인지, (e) `checks` 결과가 `success`인지, (f) `checks` 출력 `verdict`가 `"success"`인지. (c)~(f)의 이유는 모두 모아 한 오류와 실행 요약에 적는다.
+- `CI gate (push)`(`needs: [checks]`, `if: always()`, ubuntu, 5분, 기본 권한): 이벤트가 push·workflow_dispatch인지, needs 키, `checks` 결과, `checks` 출력 `verdict`만 본다. PR을 읽지 않고 그 실행의 `github.sha` 결과로만 판정한다.
 
-로컬 검사(2차, 최종 커밋 기준):
+로컬 검사(3차, 내부 판정 복원, push 전 로컬 커밋 기준):
+
+- `actionlint 1.7.7`: 모든 workflow 오류 0. 세 판정 셸(내부 `verdict`, `CI gate (PR)`, `CI gate (push)`) shellcheck 경고 0.
+- `npm test` 1072/1072(workflow 내용을 읽는 `tests/m5-preview-policy.test.mts` 포함).
+- 세 판정 셸을 workflow에서 그대로 뽑아 `bash 5`로 모의 실행(가짜 `gh`). 27경우 모두 기대대로:
+
+  | 대상 | 경우 | 종료 | 비고 |
+  | --- | --- | --- | --- |
+  | 내부 `verdict` | 전체 성공 | 0 | 출력 `verdict=success` |
+  | 내부 `verdict` | 하나 실패 / 취소 / 하나 건너뜀 / 초안(셋 다 건너뜀) | 1 | 출력 `verdict=failure`, 잡별 이유 |
+  | 내부 `verdict` | 키 누락 / 키 추가 | 1 | "잡 목록이 다름", 출력 `failure` |
+  | `CI gate (PR)` | 전체 성공 | 0 | |
+  | `CI gate (PR)` | 하나 실패 / 취소 / 건너뜀 / 키 누락 / 키 추가 | 1 | |
+  | `CI gate (PR)` | 초안 | 1 | `CI 미검증(초안)` |
+  | `CI gate (PR)` | 호출 잡 success인데 출력 없음 / 출력 `failure` | 1 | "내부 검사 판정이 success가 아님" |
+  | `CI gate (PR)` | 최신 head 아님 | 1 | |
+  | `CI gate (push)` | push 전체 성공 / dispatch 전체 성공 | 0 | |
+  | `CI gate (push)` | 하나 실패 / 취소 / 건너뜀 / 키 누락 / 키 추가 | 1 | |
+  | `CI gate (push)` | 초안(PR 이벤트로 불림) | 1 | "잘못된 이벤트" |
+  | `CI gate (push)` | 호출 잡 success인데 출력 없음 / 출력 `failure` | 1 | |
+
+- 실제 GitHub 실행(내부 판정 출력이 호출 workflow에 전달되는지)은 독립 검토 뒤 push해서 확인한다(§10.3).
+
+로컬 검사(2차, 77c1f43d 기준):
 
 - `actionlint 1.7.7`(shellcheck 0.11.0 연동): 저장소의 모든 workflow 오류 0(재사용 workflow 호출 포함).
 - 두 판정 셸을 workflow에서 그대로 뽑아 `bash 5`로 모의 실행(가짜 `gh`). `CI gate (PR)`: 초안 1, 최신 아님 1, 실패 1, 취소 1, 판정 시점 초안 1, API 실패 1, needs 바뀜 1, push 이벤트로 불림 1, 전체 성공 0. `CI gate (push)`: push 성공 0, dispatch 성공 0, 실패 1, 취소 1, 건너뜀 1, PR 이벤트로 불림 1. 15경우 모두 기대대로. 뽑은 셸 shellcheck 경고 0.
@@ -319,3 +343,13 @@ T7·T7b·T10은 일부러 실패·취소를 만드는 시험이라 승인 범위
 - **test 실패 원인(설계 결함 아님)**: 저장소 시험 `tests/m5-preview-policy.test.mts`의 "the preview's real-app checks say they are macOS only…"가 `.github/workflows/ci.yml`에서 "m5:test:preview-ui … CI에서 돌리지 않는다" 주석을 찾는다. 그 주석이 잡 정의와 함께 `ci-checks.yml`로 옮겨져 실패했다. 시험이 읽는 파일을 `ci-checks.yml`로 바꿨다(로컬 `npm test` 1072/1072). 첫 로컬 검증은 actionlint와 판정 셸만 돌려 이 시험을 놓쳤다.
 - **분리가 의도대로 동작한 증거**: 판정 체크 이름은 `CI gate (PR)`(앱 `github-actions` 15368), 무거운 검사는 `checks / …`로 나왔다. 옛 `CI gate`·`CI gate (push)` 체크는 이 SHA에 생기지 않았다. 안쪽 잡 하나가 실패하자 `checks` 결과가 `failure`가 되고 `CI gate (PR)`가 실패했다. GitGuardian은 success.
 - `CI push`·`CI gate (push)`는 PR 브랜치 push라 실행되지 않았다(기본 브랜치에 그 workflow가 아직 없어 `gh run list --workflow "CI push"`도 찾지 못함). T8·T9 미시험.
+
+### 10.3 3차: 내부 잡 판정 복원 (로컬 커밋, 아직 push 안 함)
+
+77c1f43d 독립 검토에서 이벤트별 gate 이름 분리는 PASS, 다만 재사용 workflow로 옮기며 세 잡 판정 계약이 사라졌다는 지적을 받아 `verdict` 잡과 출력 확인을 더했다(§0.2·§3.2-3·§5). 로컬 검사만 했고 새 CI 실행은 없다. 변경 범위 독립 검토 뒤 push하면 확인할 것:
+
+| 확인 | 기대 |
+| --- | --- |
+| 체크 이름 | `checks / verdict` 하나가 늘어 무거운 검사 7 + `checks / verdict` + `CI gate (PR)` + GitGuardian |
+| 출력 전달 | `CI gate (PR)` 로그의 잡 결과에 `{"checks":{"result":"success","verdict":"success"}}` |
+| 판정 | ready·최신 head라 `CI gate (PR)` success |

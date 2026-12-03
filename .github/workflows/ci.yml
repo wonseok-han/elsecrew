@@ -59,7 +59,7 @@ jobs:
           set -euo pipefail
           summary() { echo "$1" >>"$GITHUB_STEP_SUMMARY"; }
           echo "검사한 PR head: $RUN_HEAD_SHA (#$PR_NUMBER, $EVENT_NAME)"
-          echo "잡 결과: $(jq -c 'map_values(.result)' <<<"$NEEDS_JSON")"
+          echo "잡 결과: $(jq -c 'map_values({result, verdict: .outputs.verdict})' <<<"$NEEDS_JSON")"
 
           if [ "$EVENT_NAME" != "pull_request" ]; then
             echo "::error title=잘못된 이벤트::CI gate (PR)는 pull_request 실행에서만 판정합니다(지금 $EVENT_NAME)."
@@ -86,6 +86,9 @@ jobs:
           while IFS= read -r line; do
             [ -n "$line" ] && reasons+=("성공하지 않은 잡 $line")
           done < <(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"' <<<"$NEEDS_JSON")
+          # 호출 잡 result만으로는 내부 판정을 확신할 수 없다. 내부 verdict 잡의 출력을 직접 본다.
+          inner="$(jq -r '.checks.outputs.verdict // ""' <<<"$NEEDS_JSON")"
+          [ "$inner" = "success" ] || reasons+=("내부 검사 판정(checks / verdict)이 success가 아님: '${inner}'")
 
           if [ "${#reasons[@]}" -gt 0 ]; then
             echo "::error title=전체 CI 미통과::$(printf '%s; ' "${reasons[@]}")"

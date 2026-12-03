@@ -10,6 +10,13 @@ name: CI checks
 # 설계: docs/proposals/CI-TRIGGER-DESIGN.md
 on:
   workflow_call:
+    outputs:
+      verdict:
+        # 아래 `verdict` 잡이 website·test·sidecar 셋이 정확히 있고 모두 success임을 확인했을
+        # 때만 "success". 그 밖(실패·취소·건너뜀·잡 목록 변경, 또는 verdict 잡이 돌지 않음)은
+        # "failure"이거나 빈 값이다. 부르는 쪽 gate는 호출 잡 result가 아니라 이 값을 본다.
+        description: website·test·sidecar 판정. 정확히 "success"일 때만 통과
+        value: ${{ jobs.verdict.outputs.verdict }}
 
 jobs:
   # 소개 웹사이트는 데스크톱 앱과 배포 단위가 달라 별도로 검증한다.
@@ -164,3 +171,37 @@ jobs:
           node scripts/m5-multiproject-ui-run.mjs --build
           node_modules/.bin/electron scripts/m5-project-ui-smoke.cjs
           ELSECREW_SMOKE_APPLY=1 ELSECREW_SMOKE_RELOAD=1 node_modules/.bin/electron scripts/m5-project-ui-smoke.cjs
+
+  # 내부 판정(분리 전 `CI gate`의 잡 판정 계약). website·test·sidecar 셋이 needs에 정확히
+  # 있고 각각 result가 success일 때만 통과하고 출력 verdict=success를 남긴다. failure·
+  # cancelled·skipped·키 누락·키 추가는 모두 실패다. `always()`라 앞 잡이 실패·취소돼도
+  # 건너뛰지 않는다. 부르는 쪽 gate는 호출 잡 result만 보지 않고 이 출력을 확인한다.
+  verdict:
+    needs: [website, test, sidecar]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      verdict: ${{ steps.judge.outputs.verdict }}
+    steps:
+      - name: website·test·sidecar 판정
+        id: judge
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          echo "잡 결과: $(jq -c 'map_values(.result)' <<<"$NEEDS_JSON")"
+          reasons=()
+          expected='["sidecar","test","website"]'
+          actual="$(jq -c 'keys' <<<"$NEEDS_JSON")"
+          [ "$actual" = "$expected" ] || reasons+=("잡 목록이 다름: $actual (기대 $expected)")
+          while IFS= read -r line; do
+            [ -n "$line" ] && reasons+=("성공하지 않은 잡 $line")
+          done < <(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"' <<<"$NEEDS_JSON")
+          if [ "${#reasons[@]}" -gt 0 ]; then
+            echo "verdict=failure" >>"$GITHUB_OUTPUT"
+            echo "::error title=검사 판정 실패::$(printf '%s; ' "${reasons[@]}")"
+            exit 1
+          fi
+          echo "verdict=success" >>"$GITHUB_OUTPUT"
+          echo "검사 판정 통과: website·test·sidecar 모두 success"
