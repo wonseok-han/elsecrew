@@ -1321,6 +1321,27 @@ app.whenReady().then(async () => {
     ${capture("23b-settings-connect-card")}
     document.querySelector('.m5-app-settings > header button').click();
     await ${waitFor("document.querySelector('.m5-app-settings').hidden && document.querySelector('[data-testid=first-run]')", "back to the first run")};
+    // Back home without connecting, then Settings > agents the usual way: the request was for
+    // that visit only, so no card stands out, no request banner and no extra line remain.
+    const revealLeftovers = () => ({
+      outlined: document.querySelectorAll('.m5-app-settings .m5-provider-login-revealed').length,
+      lines: document.querySelectorAll('.m5-app-settings .m5-connection-reveal-help').length,
+      banner: document.querySelector('.m5-app-settings')?.textContent.includes('의 설치와 로그인을 확인하세요') ?? false,
+    });
+    document.querySelector('.m5-open-preferences').click();
+    await ${waitFor("!document.querySelector('.m5-app-settings').hidden", "settings opened the usual way")};
+    document.querySelectorAll('.m5-preferences-layout nav button')[2].click();
+    await ${waitFor("claudeCard()?.getClientRects().length > 0", "agents page opened the usual way")};
+    if (JSON.stringify(revealLeftovers()) !== JSON.stringify({ outlined: 0, lines: 0, banner: false })) throw new Error('an earlier connect request stayed on the agents page: ' + JSON.stringify(revealLeftovers()));
+    if (claudeCard().querySelector('.m5-connection-toggle').classList.contains('m5-btn-primary')) throw new Error('an earlier connect request kept the primary Connect');
+    ${capture("23c-settings-agents-plain")}
+    document.querySelector('.m5-app-settings > header button').click();
+    await ${waitFor("document.querySelector('.m5-app-settings').hidden && document.querySelector('[data-testid=first-run]')", "back to the first run again")};
+    // The explicit way still asks for the card each time.
+    document.querySelector('[data-testid=first-run] .m5-start-agents li[data-provider=claude] button').click();
+    await ${waitFor("!document.querySelector('.m5-app-settings').hidden && claudeCard()?.classList.contains('m5-provider-login-revealed') && document.activeElement === claudeCard().querySelector('.m5-connection-toggle')", "the explicit way asks for the card again")};
+    document.querySelector('.m5-app-settings > header button').click();
+    await ${waitFor("document.querySelector('.m5-app-settings').hidden && document.querySelector('[data-testid=first-run]')", "back to the first run, last time")};
     // (3) The first task of a project: Send stays off until the separate yes (Q9), and the window fits without scrolling.
     window.m5SmokeCatalogEmpty = false; window.m5SmokeOpenCancel = false; window.m5SmokeNoChats = true;
     [...document.querySelectorAll('[data-testid=first-run] button')].find(button => button.textContent === '프로젝트 선택').click();

@@ -2,6 +2,19 @@
 
 최신 macOS visible combined 측정(2026-11-10, HEAD1ebf8383)은 유휴441.58MiB만400MiB 기준을 초과했다. 최대746.36MiB·잔류증분33.34MiB·입력29.7ms·main/renderer long-task35.653/55ms는 이번 단회에서 기준 이내다. 진단 FAIL이며 전체G6/10회 반복 통과는 아니다. 시험 앱/임시 프로젝트는 정리했다. 유휴 예산은 사용자 승인으로512MiB로 변경했으며 과거 FAIL은 보존한다. Windows 후보076e23a0 추가CI 승인·실제 재검증 및 최종 통합·출시 검증이 남는다.
 
+### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — PR #30 재검증 남은 1건: 연결 요청 대상이 일반 경로에 남던 문제 (`orca/ade-models-connect-guide`, 기준 3e0522cc)
+
+- 재검증 결과: F1~F3와 처음 시작하기 연결 안내는 PASS였다. 남은 결함은 하나였다. '설정에서 연결'로 카드에 간 뒤 연결하지 않고 홈으로 돌아가서 설정 → 에이전트로 다시 들어가면, 이전 대상 카드의 강조·배너·안내 한 줄이 남았다.
+- 수정(`workbench.tsx`):
+  - 설정이 닫히면(`preferencesOpen` false) `connectionReveal`을 지운다. 설정 안에서 손으로 섹션을 옮겨도(`onSection`) 지운다.
+  - 요청 순번은 지운 뒤에도 계속 늘어나는 값으로 매긴다(`useRef`). 순번이 1부터 다시 시작하면 카드가 이미 처리한 요청으로 여겨 포커스를 주지 않았다.
+  - 명시적 연결 동선(처음 시작하기, 다른 '연결하기' 안내)은 그대로다.
+- 시험(renderer smoke 처음 시작하기 단계 뒤):
+  - 일반 경로 재진입을 확인한다. 대기 이름은 `settings opened the usual way`, `agents page opened the usual way`이고, 강조·안내·배너가 0이어야 한다. 캡처는 `23c-settings-agents-plain`이다.
+  - 이어서 명시적 경로 재요청을 확인한다(`the explicit way asks for the card again`).
+  - 3e0522cc에서는 일반 경로 단계가 `{"outlined":1,"lines":1,"banner":true}`로 실패했다(증거: `models-report/reveal-before-fix-3e0522cc/`, 커밋하지 않음).
+- 검증: `npm test` 1081/1081, renderer smoke dark·light(기존 QA F1~F3와 처음 시작하기 단계 포함), 로컬 네이티브 smoke 3종 통과.
+
 ### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — PR #30 범위 추가: 처음 시작하기 연결 안내 + QA F2 smoke 경합 수정 (`orca/ade-models-connect-guide`)
 
 - 배경: 연결 실패 조사(`ade-connect-investigate/CONNECT-REPORT.md`)에서 문제가 나왔다. 처음 시작하기의 '연결하기'는 연결하지 않고 설정 › 에이전트로 이동만 한다. 실제 연결은 카드 머리의 조용한 '연결하기'(`provider-login.tsx` `toggleConnection`)라서, 오너가 이미 연결했다고 여길 수 있었다.

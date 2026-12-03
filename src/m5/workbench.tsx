@@ -240,6 +240,11 @@ function M5WorkbenchReady({ bridge }: { bridge: SupportedM5Bridge }) {
   useLayoutEffect(() => { if (preferencesOpen) rememberFocus(); }, [preferencesOpen]);
   const [preferencesSection, setPreferencesSection] = useState<SettingsSection>("general");
   const [connectionReveal, setConnectionReveal] = useState<ConnectionReveal>();
+  // "Connect in Settings" asks for one agent's card for that visit only: closing
+  // settings forgets it, so the agents page opened the usual way is plain again.
+  useEffect(() => { if (!preferencesOpen) setConnectionReveal(undefined); }, [preferencesOpen]);
+  // Every request gets a new number, also after one was forgotten, so the card answers each.
+  const revealSequence = useRef(0);
   const [discardedWorkspaceNotice, setDiscardedWorkspaceNotice] = useState(false);
   const [returnToNewChat, setReturnToNewChat] = useState(false);
   /** The control that opened settings or the team roles window; focus returns there on close (PR #12 review minor 1). */
@@ -780,7 +785,7 @@ function M5WorkbenchReady({ bridge }: { bridge: SupportedM5Bridge }) {
     ? snapshot.tabs.find((tab) => tab.path === snapshot.activePath) ?? null
     : null;
   /** Settings › agents, on that agent's connection. */
-  const revealConnection = (provider: "codex" | "claude") => { setConnectionReveal(current => ({ provider, sequence: (current?.sequence ?? 0) + 1 })); setPreferencesSection("agents"); setPreferencesOpen(true); };
+  const revealConnection = (provider: "codex" | "claude") => { setConnectionReveal({ provider, sequence: ++revealSequence.current }); setPreferencesSection("agents"); setPreferencesOpen(true); };
   // What keeps the new task from starting: an agent to connect, then a model to pick.
   const startTeam = chat.settings ? roleSettingsAsV3(chat.settings) : null;
   const startCheck = startTeam ? newTaskStartCheck(startTeam.roles, providerConnections, role => hasUsableModel(role.runtime, role.modelSelector), recommendationMissing) : null;
@@ -1096,6 +1101,8 @@ function M5WorkbenchReady({ bridge }: { bridge: SupportedM5Bridge }) {
             control={<button type="button" className="m5-btn-danger" disabled={!canRemove} onClick={() => { setPreferencesOpen(false); projectRemoval(managedProject); }}>{t("m5.catalog.remove")}</button>} />
         </SettingsGroup>
       </> : <ProjectCatalog management ready={admissionReady && preferencesOpen && preferencesSection === "project"} refreshKey={catalogRevision} controller={controller} disabled={!admissionReady} onManage={setManagedProject} />} restartLocked={updatePreparing} open={preferencesOpen} section={preferencesSection} onSection={section => { if (section !== preferencesSection) navigatePreferences(() => {
+        // Moving through settings by hand ends a "Connect in Settings" request too.
+        setConnectionReveal(undefined);
         // Like Orca's per-repository page: with a project open, its settings come first.
         if (section === "project" && !managedProject && snapshot.project) setManagedProject({ projectId: snapshot.project.id, canonicalPath: snapshot.project.root });
         setPreferencesSection(section); setAppDefaultsOpen(section === "roles"); }); }} onClose={() => navigatePreferences(() => { setPreferencesOpen(false); setPreferencesSection("general"); setAppDefaultsOpen(false); setManagedProject(null); })}
