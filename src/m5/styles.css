@@ -2017,6 +2017,9 @@ button { font-weight: 500; transition: background-color 120ms, border-color 120m
 .m5-workbench .m5-connection-heading > strong { font-size: var(--text-l); }
 .m5-workbench .m5-connection-heading > small { color: var(--text-secondary); font-size: var(--text-xs); }
 .m5-workbench .m5-connection-heading > .m5-connection-toggle { margin-left: auto; }
+/* The card asked for from "Connect in Settings": outlined, with its Connect button and one line on what it does. */
+.m5-workbench .m5-provider-login.m5-provider-login-revealed { box-shadow: 0 0 0 2px var(--status-attention-text); }
+.m5-workbench .m5-connection-reveal-help { margin: var(--space-2) 0 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius-m); background: var(--status-attention-bg); color: var(--text-primary); font-size: var(--text-s); }
 .m5-workbench .m5-connection-state { margin: var(--space-1) 0 var(--space-3); color: var(--text-secondary); font-size: var(--text-s); line-height: 1.5; }
 .m5-workbench .m5-connection-help { display: block; margin: 0 0 var(--space-3); color: var(--text-secondary); font-size: var(--text-s); line-height: 1.6; }
 .m5-workbench .m5-connection-error { justify-content: space-between; align-items: center; margin: 0 0 var(--space-3); font-size: var(--text-s); }

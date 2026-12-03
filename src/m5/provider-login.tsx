@@ -104,7 +104,7 @@ export function ProviderLogin({ disabled, compact: preferCompact = false, return
     </div>
     <div hidden={!settingsPage && !compact && step !== "login" && !loginNeedsAttention}>
     {settingsPage && <p className="m5-settings-intro">{t("m5.login.settingsIntro")}</p>}
-    {LOGIN_PROVIDERS.filter(provider => settingsPage || selected.includes(provider)).map(provider => <ProviderConnection key={`${provider}:${checks[provider]}`} disabled={disabled || installBlocked} provider={provider} alwaysExpanded={settingsPage} onAttention={reportLoginAttention} onSwitchRoles={onSwitchRoles}/>)}
+    {LOGIN_PROVIDERS.filter(provider => settingsPage || selected.includes(provider)).map(provider => <ProviderConnection key={`${provider}:${checks[provider]}`} disabled={disabled || installBlocked} provider={provider} alwaysExpanded={settingsPage} onAttention={reportLoginAttention} onSwitchRoles={onSwitchRoles} revealSequence={reveal?.provider === provider ? reveal.sequence : undefined}/>)}
     {!settingsPage && !compact && <p className="m5-setup-next">{t("m5.setup.steps.projectHelp")}</p>}
     </div>
     </div>
@@ -149,13 +149,29 @@ function DeviceCheck({ expanded = false }: { expanded?: boolean }) {
     <button type="button" disabled={busy} onClick={() => void inspect()}>{t("m5.device.refresh")}</button>
   </Container>;
 }
-function ProviderConnection({ disabled, provider, alwaysExpanded = false, onAttention, onSwitchRoles }: {alwaysExpanded?: boolean; disabled: boolean; provider: LoginProvider; onAttention: (provider: LoginProvider, attention: boolean) => void; onSwitchRoles?: (provider: LoginProvider) => void}) {
+function ProviderConnection({ disabled, provider, alwaysExpanded = false, onAttention, onSwitchRoles, revealSequence }: {revealSequence?: number; alwaysExpanded?: boolean; disabled: boolean; provider: LoginProvider; onAttention: (provider: LoginProvider, attention: boolean) => void; onSwitchRoles?: (provider: LoginProvider) => void}) {
   const { lang, t } = useI18n();
   const name = provider === "codex" ? "Codex" : "Claude Code";
   const [appConnected,setAppConnected] = useState<boolean | null>(null);
   const [connectionBusy,setConnectionBusy] = useState(false);
   const [connectionError,setConnectionError] = useState(false);
   const runtime = provider === "codex" ? "codex" : "claude-code";
+  // Asked for from elsewhere ("Connect in Settings"): while not connected, this card
+  // stands out, says what connects it, and its own Connect button takes the focus.
+  const revealed = revealSequence !== undefined && appConnected === false;
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const focusedReveal = useRef<number | null>(null);
+  useEffect(() => {
+    if (!revealed || focusedReveal.current === revealSequence) return;
+    focusedReveal.current = revealSequence!;
+    // After the settings page's own scroll and focus (one frame later).
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const toggle = toggleRef.current;
+      if (!toggle || toggle.disabled) { focusedReveal.current = null; return; }
+      toggle.scrollIntoView({ block: "center" });
+      toggle.focus({ preventScroll: true });
+    }));
+  }, [revealed, revealSequence]);
   useEffect(() => {
     if (disabled) return;
     let alive = true;
@@ -308,12 +324,13 @@ function ProviderConnection({ disabled, provider, alwaysExpanded = false, onAtte
     }
   };
   const guide = appConnected === true && failed ? loginGuide(provider, error ? diagnostic ?? "providerLoginTransportUnavailable" : status.error) : null;
-  return <section className="m5-provider-login m5-card" aria-label={t("m5.login.section", { name })} data-provider={provider}>
+  return <section className={`m5-provider-login m5-card${revealed ? " m5-provider-login-revealed" : ""}`} aria-label={t("m5.login.section", { name })} data-provider={provider} data-revealed={revealed ? "true" : undefined}>
     <header className="m5-connection-heading">
       <strong>{name}</strong><span className={`m5-badge ${badge.tone}`.trim()}>{badge.text}</span>
       {["installed","connected"].includes(status.state) && <small>{t("m5.install.detected")}</small>}
-      <button className="m5-connection-toggle m5-btn-quiet" type="button" aria-label={t(appConnected ? "m5.connection.disconnectNamed" : "m5.connection.connectNamed", { name })} disabled={disabled || connectionBusy || appConnected === null || waiting} onClick={()=>void toggleConnection()}>{t(appConnected ? "m5.connection.disconnect" : "m5.connection.connect")}</button>
+      <button ref={toggleRef} className={`m5-connection-toggle ${appConnected ? "m5-btn-quiet" : revealed ? "m5-btn-primary" : "m5-secondary"}`} type="button" aria-label={t(appConnected ? "m5.connection.disconnectNamed" : "m5.connection.connectNamed", { name })} disabled={disabled || connectionBusy || appConnected === null || waiting} onClick={()=>void toggleConnection()}>{t(appConnected ? "m5.connection.disconnect" : "m5.connection.connect")}</button>
     </header>
+    {revealed && <p className="m5-connection-reveal-help">{t("m5.connection.revealHelp")}</p>}
     <p role="status" className="m5-connection-state">{label}</p>
     {/* Settings explains this once above both agents instead of on each card. */}
     {!alwaysExpanded && <small className="m5-connection-help">{t("m5.login.separate")}</small>}

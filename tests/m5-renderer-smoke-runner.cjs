@@ -1304,6 +1304,23 @@ app.whenReady().then(async () => {
     const actionButtons = [...document.querySelectorAll('[data-testid=first-run] button')].filter(button => getComputedStyle(button).backgroundColor === toRgb(actionColor));
     if (actionButtons.length !== 1) throw new Error('first run needs exactly one action-colored button, found ' + actionButtons.length);
     if (document.querySelectorAll('[data-testid=first-run] .m5-start-agents li').length !== 2) throw new Error('first run must show both agents with their state');
+    // Connection report: the first run's button only opens Settings on that agent, and says so.
+    // There that agent's card stands out, its real 'Connect' takes the focus, and one line says
+    // that pressing it connects and a browser sign-in may follow. Nothing is connected here.
+    const startConnect = document.querySelector('[data-testid=first-run] .m5-start-agents li[data-provider=claude] button');
+    if (startConnect?.textContent !== '설정에서 연결' || startConnect.getAttribute('aria-label') !== 'Claude Code: 설정에서 연결') throw new Error('first-run connect must say it opens Settings: ' + startConnect?.textContent);
+    const connectionWrites = window.m5SmokeLoginRequests.length;
+    startConnect.click();
+    const claudeCard = () => document.querySelector('.m5-app-settings .m5-provider-login[data-provider=claude]');
+    await ${waitFor("!document.querySelector('.m5-app-settings').hidden && claudeCard()?.classList.contains('m5-provider-login-revealed')", "first run opens Settings on the Claude card")};
+    await ${waitFor("document.activeElement === claudeCard().querySelector('.m5-connection-toggle')", "the card's own Connect takes the focus")};
+    const revealedToggle = claudeCard().querySelector('.m5-connection-toggle');
+    if (revealedToggle.textContent !== '연결하기' || !revealedToggle.classList.contains('m5-btn-primary') || !claudeCard().querySelector('.m5-connection-reveal-help')?.textContent.includes('브라우저')) throw new Error('the asked-for card must show its Connect and what pressing it does');
+    if (document.querySelector('.m5-app-settings .m5-provider-login[data-provider=codex]').classList.contains('m5-provider-login-revealed') || document.querySelectorAll('.m5-connection-reveal-help').length !== 1) throw new Error('only the asked-for card stands out');
+    if (window.m5SmokeLoginRequests.slice(connectionWrites).some(request => !['diagnose', 'status'].includes(request.action))) throw new Error('opening Settings connected or signed in by itself');
+    ${capture("23b-settings-connect-card")}
+    document.querySelector('.m5-app-settings > header button').click();
+    await ${waitFor("document.querySelector('.m5-app-settings').hidden && document.querySelector('[data-testid=first-run]')", "back to the first run")};
     // (3) The first task of a project: Send stays off until the separate yes (Q9), and the window fits without scrolling.
     window.m5SmokeCatalogEmpty = false; window.m5SmokeOpenCancel = false; window.m5SmokeNoChats = true;
     [...document.querySelectorAll('[data-testid=first-run] button')].find(button => button.textContent === '프로젝트 선택').click();
@@ -1349,8 +1366,9 @@ app.whenReady().then(async () => {
     [...document.querySelectorAll('.m5-settings-dialog button')].find(button => button.textContent === '작성 중인 새 작업으로 돌아가기').click();
     await ${waitFor("document.querySelector('.m5-new-chat-dialog')?.open && !document.querySelector('.m5-settings-dialog') && !document.querySelector('.m5-first-chat-confirm input').disabled", "QA F2: back on the first task")};
     if (document.querySelector('.m5-new-chat-form input').value !== 'README를 다듬어 줘') throw new Error('QA F2: the drafted goal was lost on the way');
-    if (!document.querySelector('.m5-first-chat-confirm input').checked) document.querySelector('.m5-first-chat-confirm input').click();
-    await ${waitFor("!document.querySelector('.m5-new-chat-dialog [type=submit]').disabled", "QA F2: send after the yes again")};
+    // The window reads the project's permissions again on its return and clears the yes
+    // when they arrive: give the yes again until Send opens (it is never given twice).
+    await ${waitFor("(() => { const yes = document.querySelector('.m5-first-chat-confirm input'); if (yes && !yes.disabled && !yes.checked) yes.click(); return !document.querySelector('.m5-new-chat-dialog [type=submit]').disabled; })()", "QA F2: send after the yes again")};
     // Send fills the missing model from the recommendation; the list cannot be read
     // now, so the window says so with 'Try again' and Send waits. No detour via settings:
     // a changed connection checks again by itself, and 'Try again' does on request.

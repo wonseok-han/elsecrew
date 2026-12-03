@@ -41,7 +41,7 @@ export function FirstRunChecklist({ disabled, ready, onChoose, onConnect }: { di
               return <li key={agent.login} data-provider={agent.login}>
                 <strong>{agent.name}</strong>
                 <span className={`m5-badge ${connected ? "m5-badge-done" : ""}`.trim()}>{connections === null ? t("m5.start.checking") : connected ? t("m5.login.connected") : t("m5.connection.off")}</span>
-                {!connected && <button type="button" className={step === 1 && firstMissing === agent.login ? "m5-btn-primary" : "m5-secondary"} disabled={!ready} aria-label={t("m5.start.connectNamed", { name: agent.name })} onClick={() => onConnect(agent.login)}>{t("m5.start.connectAction")}</button>}
+                {!connected && <button type="button" className={step === 1 && firstMissing === agent.login ? "m5-btn-primary" : "m5-secondary"} disabled={!ready} aria-label={t("m5.start.connectNamed", { name: agent.name })} onClick={() => onConnect(agent.login)}>{t("m5.start.connectInSettings")}</button>}
               </li>;
             })}
           </ul>

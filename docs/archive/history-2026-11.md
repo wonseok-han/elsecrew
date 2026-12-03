@@ -1,3 +1,215 @@
+### 2026-11-27 · by Claude Opus 5.5 (claude-opus-5-5) — PR #22 재검토(B1~B4 부분 해소·동시 쓰기) 반영 (`orca/ade-preview-build`)
+재검토 `~/Documents/elsecrew-ade-preview-build-2026-11-27/REVIEW-pr22-2.md`(대상 dd63472a). 현행 설명은 architecture "빌드해서 보기"를 고쳤다.
+
+- **B1 표시 = 지문**: sidecar가 입력 파일 16종을 한 번만 읽고 그 바이트에서 표시 사실과 지문을 함께 만든다. 계획은 `inputs`(있는 파일의 이름·SHA-256)와 `folderIdentity`를 그대로 주고, 지문은 그 목록·경로·폴더 신원의 해시다. 링크·폴더 입력은 `linkedInput`, 코드를 돌리는 설정(`.pnpmfile.cjs`, yarn `yarnPath`·`plugins`, `.npmrc` `script-shell`·`node-options`·`ignore-scripts`·`git`·`shell` 등)은 `unsupportedSettings`로 거절. main은 상자 내용 전체(JSON)·지문·도구 신원(내 설정 파일 해시 포함)을 실행 직전 비교한다. 시험: `PR #22 re-review B1: a second reading that shows anything else — even with the same fingerprint — is asked again`, Rust `settings_that_run_code_the_box_does_not_name_are_refused`, `build_plan_reads_the_task_package_and_requires_ignored_output`(inputs 해시 = 디스크 바이트, 링크·폴더·설정 거절).
+- **B2 최소 쓰기·키 경로**: 쓰기는 작업 공간·작업 전용 임시 폴더(`TMPDIR`)·정확한 캐시 하위 경로만(`~/Library/Caches`·`~/.cache` 전체, `/private/tmp`, 임시 상위 제거). 키·인증·앱 경로 15종과 링크의 실제 대상은 읽기·쓰기 금지. 상자가 쓸 수 있는 곳·못 건드리는 곳 목록을 그대로 보인다. 시험: `PR #22 re-review B2: the profile writes only this workspace, …`, `PR #22 re-review B2: under the real sandbox every key and app place is refused (also through a link's real target), and only the exact places are writable (macOS)`(실제 `sandbox-exec`: ~/.ssh 이름·링크 대상·aws·gh·Keychains·netrc·claude·앱 데이터 읽기, 홈·다른 캐시·다른 임시·`~/.npm` 바로 아래 쓰기 모두 EPERM, 작업 공간·전용 임시·npm 캐시만 ok).
+- **B3 회수 실패 보존**: 다음 시작 정리에서 끝나지 않은 프로세스는 기록에 남기고 빌드 시작을 막는다(기록을 못 읽어도 막음). 기록의 그룹 구성원도 끝내되 리더 번호가 다른 프로세스의 것이면 건드리지 않는다. 실행 중 그룹 신호도 같은 확인을 거친다. 시험: `PR #22 re-review B3: what the next start cannot end stays on record and blocks building; the group is ended unless its number is someone else's`.
+- **B4 긴 시작 줄**: 64KiB 넘는 줄은 저장하지 않고 끝까지 읽어 블록 표식만 살핀 뒤(청크 경계 포함) 블록 상태를 넘긴다. 블록이 시작되면 끝 표식이나 스트림 끝까지 줄 길이와 상관없이 가린다. 시험: `PR #22 re-review B4: a block begun on a line too long to keep hides every line after it until its end, however the lines come`, `PR #22 re-review B4: a real process's long begin line and the body after it reach neither the page nor the disk`(본문 조각 12자까지 IPC·디스크 0).
+- **양방향 쓰기 예약**: 엔진 `preview.buildReserve`/`buildRelease`(준비 능력 다섯 개 묶음). 보류 중 그 작업과 `WriteScope`가 겹치는 작업의 확인·시작은 팀 기록 전에 `orchestrationBusy`, 팀 루프는 대기, 저장·합치기·버리기는 `busy_chats`로 막힘. 팀이 일하거나 기다리면 보류 거절. main은 동의 뒤 보류를 먼저 걸고 프로세스가 모두 끝나야 푼다. 시험: Rust `a_build_and_a_team_never_write_one_workspace_together`, TS `PR #22 re-review: the engine's write hold is taken before anything runs, kept while anything of the job lives, released after`.
+  - 함정: 시작 거절을 `handle_agent_request_inner`에만 두면 `orchestration::begin`이 먼저 기록돼 같은 메시지로 다시 시작할 수 없다("already has an orchestration"). 거절은 `handle_agent_request` 맨 앞에도 둔다.
+- **2단계 표**: T-D17·T-D18에 1단계 재검토 방식 연결, T-D20(팀과 서버의 동시 쓰기, 공존 여부 열린 결정).
+- **검증**: `npm test` 1043/1043, `pnpm build`, `cargo test` core 267·protocol 75·sidecar 970·통합 16 실패 0(첫 전체 실행에서 `claude_project_consent_auto_approves_and_still_rejects_outside_files`가 부하 중 15초 기한으로 1회 실패, 단독·재실행 통과 — 이번 변경과 무관한 시간 흔들림), 실제 앱 합성(좁은 sandbox 안 실제 `npm install`·`vite build`) PASS 11/11 `~/Documents/elsecrew-ade-preview-build-2026-11-27/review2-synthetic/`. CI(7a2e3c0e) macOS·Windows·website·GitGuardian 통과.
+
+### 2026-11-27 · by Claude Opus 5.5 (claude-opus-5-5) — PR #22 검토(차단 4·중요 2·경미 2) 반영 (`orca/ade-preview-build`)
+검토 `~/Documents/elsecrew-ade-preview-build-2026-11-27/REVIEW-pr22.md`(대상 a3e4c1fe). 현행 설명은 architecture "빌드해서 보기"를 새로 썼다.
+
+- **B1 동의와 실행 결속**: sidecar 계획에 지문(경로·폴더 dev/inode·입력 파일 16종의 SHA-256, 없음 포함), `prebuild`/`postbuild`, 꾸러미 이름·수, Yarn 2+를 더했다. main은 '예' 뒤 시작 직전에 계획과 도구 신원(실제 파일 경로·dev·inode·크기·ctime)을 다시 읽어 하나라도 다르면 실행하지 않고 "내용이 바뀌어 다시 확인해요"로 다시 묻는다(최대 3번 → `changed`). 설치는 `--ignore-scripts`(yarn 2+ `--mode=skip-build`)로 꾸러미 설치 스크립트를 돌리지 않는다. 상자에 훅·꾸러미를 보인다. 남는 틈: 재확인과 실행 사이 수 ms. 시험: `PR #22 review B1: a yes runs only what it was given; anything changed is asked again, never run on the old yes`, Rust `the_fingerprint_changes_with_any_input_or_the_folder`, `build_plan_reads_the_task_package_and_requires_ignored_output`(.npmrc·잠금·설정 변경 시 지문 변화).
+- **B2 작업 공간 밖 쓰기**: `sandbox-exec -p` 프로필. 쓰기는 작업 공간·임시·꾸러미 캐시만, 앱 데이터·`~/.ssh`·`~/.aws`·`~/.gnupg`·Keychains는 읽기·쓰기 금지, 네트워크는 설치만. sandbox를 못 만들면 실행 안 함. 동의 문구에서 "결과는 작업 공간 안에만"을 지우고 막는 것과 못 막는 것(그 밖의 파일 읽기)을 한영으로 밝혔다. 빌드 플래그는 macOS만(경미 1). 시험: `PR #22 review B2: the sandbox profile …`, `PR #22 review B2: under the real sandbox a build cannot write outside, read the app's data or reach the network (macOS)`(실제 `sandbox-exec`: 밖 쓰기·앱 데이터 읽기 EPERM, 네트워크 실패).
+- **B3 취소와 자손**: 동의 대기 중인 시작도 `cancel`·`stopAll`(새로고침·창 닫힘)·`suspend`(종료 준비, 취소되면 `resume`)·`shutdown`으로 무효(`cancelled`). 화면은 작업 전환 때 항상 `cancel`을 보낸다. 1초마다 `ps -x`로 그룹과 본 프로세스의 자손(그룹·세션을 떠나도)을 (PID, 시작 시각)으로 모아 `running.json`에 기록하고, 멈춤·시간 초과·리더 종료 때 모두에 신호한다. 파이프를 쥔 자손이 있어도 끝 상태로 간다. 남은 프로세스는 `leftovers`로 알리고 그 작업의 새 시작을 막는다. 다음 앱 시작 때 시작 시각이 같은 기록만 SIGKILL(`recoverLeftovers`). PR #20의 세션 등록 방식은 커널 지원 없이 세션 구성원을 찾는 부분이 같은 한계라 재사용 대신 같은 원칙(본 것은 신원으로 끝낸다, 못 끝내면 막고 알린다)으로 구현했다. 시험: `PR #22 review B3: a start waiting for the box is called off by cancel, a page reload or quit preparation`, `… stopping ends the group, the time limit and quitting too, and every descendant seen, also one that left the group`, `… what does not end is told, blocks the task, and the next app start ends it if it is still the same process`. 실제 앱: setsid로 세션을 떠난 손자까지 멈춤 뒤 0개.
+- **B4 여러 줄 비밀**: 스트림마다 상태를 가진 `PreviewLogMasker`(PEM 블록 전체, 한 줄 안 키 블록, 이름 없는 키 재료, 긴 줄을 "(가림)"), 64KiB 넘는 줄은 자르지 않고 가림. 원문은 메모리·IPC·디스크에 없다. 시험: `PR #22 review B4: a PEM block and nameless key material are hidden whole, line by line, as the shared PR #11 case`, `PR #22 review B4: what a real build prints reaches neither the page nor the disk with a secret in it`(실제 node 프로세스가 7바이트 조각으로 두 스트림에 출력 → 화면 줄·디스크 바이트에 합성 비밀 0).
+- **I1·I2**: Git 무시는 폴더 단위 + 지금 `git add -A`가 가져갈 파일 검사(`!` 되살리기 반례). 종료 0이어도 계획 재검사(무시 깨짐), 새 `index.html`(링크 없는 경로, 실행 시작 뒤 변경), 작업 공간 ID가 같아야 성공. 시험: `PR #22 review I2·I1: a build counts only if it wrote a new page and nothing Git would record`. 팀 실행과의 쓰기 예약(양방향)은 미구현 — 화면에서 팀이 일하는 동안 비활성만 있다(남은 일).
+- **경미 2**: 시작 응답에 첫 줄(명령)을 담아 화면 기록에서 빠지지 않는다.
+- **2단계 위협 표**: T-D1 잔여(서버 중계), T-D5(리더 먼저 종료), T-D16 루프백 호출자 검증, T-D17 동의 입력 변경, T-D18 서버의 밖 읽기·쓰기·앱 데이터, T-D19 연결 뒤 포트 주인 변경, 검토 지점 6·7.
+- **검증**: `npm test` 1038/1038, `pnpm build`, `cargo test --workspace` core 267·protocol 75·sidecar 968·통합 16 실패 0. 실제 앱 합성(`node scripts/m5-preview-build-run.mjs --build`, sandbox 안 실제 `npm install`·`vite build`) PASS 11/11, 캡처 `~/Documents/elsecrew-ade-preview-build-2026-11-27/review-synthetic/`. 유료 실제 팀 재실행은 하지 않았다(바뀐 것은 실행 경계라 합성 실제 앱으로 확인).
+- **CI**: 6d0389fc에서 Windows만 실패 — 보안 하네스의 main은 가짜 `process.platform: "darwin"`으로 돌아 빌드가 켜지는데 시험이 기계 플랫폼으로 꺼짐을 기대했다. 고친 뒤(baf5e18a) macOS·Windows·website·GitGuardian 모두 통과. 실수로 들어간 실험 파일 `p.sb`는 ad8c9c62에서 지웠다.
+
+### 2026-11-27 · by Claude Opus 5.5 (claude-opus-5-5) — 결과 미리보기 확장 1단계: 빌드해서 보기, 2단계 개발 서버 설계 (`orca/ade-preview-build`, 기준 main 760e1e66)
+주인님 질문(2026-11-26, 아이템 #40): index.html 정적 미리보기만 되는데 React처럼 서버 개념이 필요한 결과물은? 1단계(빌드 뒤 정적 미리보기) 구현과 2단계(관리되는 개발 서버) 설계. 현행 설명은 architecture "결과 미리보기 → 빌드해서 보기", 2·3단계는 `docs/proposals/m5-preview-dev-server.md`(제안).
+
+- **sidecar `preview.buildPlan`(읽기 전용, `project/preview_build.rs`)**: 채팅 바인딩·결속 검사, 링크 없는 `package.json`·`vite.config.*` 읽기, 패키지 관리자·잠금·빌드 스크립트·산출물 폴더·설치 필요. `node_modules`·산출물 폴더가 Git 무시가 아니면 거절(단계 커밋 `git add -A` 섞임 방지). 준비 능력은 `preview.*` 세 개 묶음(Rust·TS 파서, 시험 갱신).
+- **main**: `m5:previewBuild:v1`(`plan|start|cancel|status`). 시작마다 계획을 다시 묻고 기본 대화상자(명령·빌드 스크립트·프로그램·위치, 설치는 인터넷 사용)에서 '예'일 때만 실행. 고정 인자, 허용 목록 환경, 자기 프로세스 그룹, 작업당 하나·전체 둘, 시간 제한(설치 10분·빌드 5분), 멈춤·화면 새로고침·창 닫힘·종료 준비·종료 때 그 그룹만 종료. 로그는 `maskSecrets` 뒤 보관·저장. 환경·PATH·프로세스는 `preview-build-host.ts`(main.ts가 환경 변수를 읽지 않는다는 보안 시험 때문).
+- **미리보기**: `open`의 `source: "build"`는 main의 성공 기록으로만 열림. 산출물 폴더를 출처 뿌리로(`/assets/…`), 확장자 없는 경로는 진입 페이지(history fallback). 페이지는 뿌리의 `/index.html`로 연다.
+- **화면**: 미리보기 탭 빌드 막대(설치·빌드·멈추기·빌드 기록·빌드 결과/원래 파일 전환, Git 무시·Node.js 없음 안내, 팀이 일하는 동안 비활성). 계획은 탭이 보일 때만 묻는다(작업 전환 지연 방지).
+- **실제 앱에서 찾아 고친 것**: ① 빌드 페이지를 `/dist/index.html`로 열어 경로가 두 번 붙음 → 뿌리로 연다. ② `npm install` 뒤 감시 스캔이 1만 항목을 넘어 "파일 변경이 많아…" 띠 → 최상위 `node_modules`를 감시에서 뺐다(`watcher_scan_skips_installed_packages_at_the_top`).
+- **시험 스크립트 함정**: 실제 Claude 승인은 `inspect`로 모든 쪽을 읽은 뒤에만 `acceptOnce`가 된다(PR #19). 바로 허용하면 `agentApprovalChanged`로 거절되고, 그 요청을 본 것으로 기록하면 실행이 승인 대기로 멈춘다(1회 발생, 자기 PID 45931만 종료 후 고쳐 재실행). 회귀 아님.
+- **검증**
+  - `npm test` 1030/1030, `pnpm build`, Rust `cargo test --workspace` core 267·protocol 75·sidecar 967·통합 16 실패 0, 새 시험: Rust `preview_build` 단위·`build_plan_reads_the_task_package_and_requires_ignored_output`, TS `tests/m5-preview-build.test.mts`, 매니저 빌드 원본, 보안 하네스 빌드 동의.
+  - 실제 앱 합성(`node scripts/m5-preview-build-run.mjs --build`, 격리 앱 데이터): PASS 10/10.
+  - 실제 앱 실제 팀(`--real`, 개발 앱 데이터, 실행 전 ps로 다른 Elsecrew 앱 없음 확인, 자기 PID만): 총괄·개발 Claude Code가 Vite+React todo 앱 8개 파일 작성(Bash 1건 거절, Glob·Read·Write 허용) → 실제 `npm install`(네트워크) → `vite build` → 빌드 결과 미리보기에서 키 입력으로 할 일 추가 → `/active` 새로고침(history fallback) → 느린 두 번째 빌드 멈춤: 그룹 4개 프로세스(npm·sh·node·손자 node) 모두 종료 확인 → 로그 토큰 가림 확인. PASS 10/10. 시험 프로젝트는 삭제 요청함(작업 공간 폴더 `~/elsecrew/workspaces/todo-vite/task-a33340ee`는 앱의 삭제 마무리 대상으로 남음).
+  - 캡처·결과: `~/Documents/elsecrew-ade-preview-build-2026-11-27/{synthetic,real}/`(동의 대화상자는 이 컴퓨터에서 화면 캡처가 막혀 main에 전달된 옵션을 그린 `0-consent-boxes.png`와 `consent-boxes.json`).
+- **PR·CI**: https://github.com/wonseok-han/elsecrew/pull/22 (`--base feature/ade`). 첫 CI(40a69ee7)에서 Windows만 실패 — 보안 하네스 새 시험이 spawn `detached: true`를 기대했으나 Windows는 의도대로 false(프로세스 그룹은 POSIX 전용). 기대값을 플랫폼에 맞춘 뒤(70ce1046) macOS·Windows·website·GitGuardian 모두 통과.
+- **다음 할 일**: Codex 검토 대응. 2단계 구현은 제안 문서의 열린 결정(동의 기억·상한 합산·알 수 없는 도구·3단계 기본값) 확정 뒤. Windows 빌드 실행은 꺼져 있음(미검증).
+
+### 2026-11-27 · by Claude Opus 5.5 (claude-opus-5-5) — PR #20 재검토 B2 두 경로 반영 (`orca/ade-multiproject-b`)
+재검토 `~/Documents/elsecrew-ade-multiproject-2026-11-26/REVIEW-pr20-2.md`(대상 0d7fe46b). B1·B3은 해소로 확인됐다.
+
+- **기록되지 않은 자식**: 관문이 공급자를 자기 세션(`setsid`)으로 띄우고, 엔진은 뿌리를 기록한 직후·공급자 실행 전에 `session <pid> <start>`를 잠금에 등록한다. 회수는 기록된 프로세스가 모두 끝나고 그 세션(과 기록된 각 번호의 세션)에 살아 있는 구성원이 없을 때만 한다(`sessions_ended`; 프로세스 목록을 못 읽으면 끝나지 않은 것으로 봄). 무언가 실행됐는데 세션 등록도 종료 표시도 없으면 회수하지 않는다(fail-closed). 정상 정리도 세션에 남은 프로세스를 끝내고 세션이 빌 때만 깨끗한 종료로 본다(`reap_session`). 묶인 실행·로그인 잠금 복구도 세션이 등록돼 있으면 같은 확인을 더한다.
+  - 남는 한계: 세션을 떠난(`setsid`) 자손이 엔진이 보기 전에 생겨 부모보다 오래 살면 macOS에서 찾을 수 없다(커널 지원 없이 불가). 엔진이 본 자손은 그 번호의 세션까지 본다.
+- **게시 중단**: 게시를 임시 이름 → `renameatx_np(RENAME_EXCL)` 한 번으로 바꿨다. 예전 방식이 남긴 링크 두 개·임시 파일은 `clean_publish_leftovers`가 파일 잠금을 잡은 뒤 같은 파일임을 확인하고 임시 이름만 지운다(앱 시작·연결 확인 복구).
+- **SIGKILL 경계 시험**(시험 바이너리를 엔진으로 다시 띄워 정한 지점에서 멈춘 뒤 SIGKILL, 자기 자식만 종료)
+  - `an_engine_killed_while_publishing_leaves_a_recoverable_state`: 임시 파일 단계(아무것도 막지 않음, 정리됨)와 게시 직후(이름 하나, nlink 1, 회수됨).
+  - `an_engine_killed_after_the_launch_never_lets_a_hold_go_while_a_child_lives`: 실행 직후 엔진 종료, 공급자가 엔진이 못 본 자식을 즉시/1초 뒤 만들고 끝남 → 자식이 살아 있는 동안 회수 안 됨·로그인 busy, 자식이 끝나면 회수.
+  - `a_hold_left_with_two_names_by_an_earlier_publish_is_recovered`: 예전 방식의 링크 두 개 정리 후 회수.
+  - `a_crashed_checks_hold_is_freed_when_the_app_starts` 갱신: 세션 등록된 잠금은 회수, 세션 없이 프로세스만 기록된 잠금은 남음.
+- **검증**: `cargo test --workspace` core 267·protocol 75·sidecar 964·통합 16 실패 0, `npm test` 1016/1016, `git diff --check`.
+- **실제 동시 실행 재시험**(`pr-b/real-review2`, 세션 변경 뒤): Claude 2 + Codex 2 모두 성공, 최고 동시 4, Claude 56초·Codex 305초 겹침, 도중·뒤 Claude 확인 `connected`, 끝난 뒤 남은 잠금 없음.
+
+### 2026-11-27 · by Claude Opus 5.5 (claude-opus-5-5) — PR #20 검토(차단 3·중요 4) 반영 (`orca/ade-multiproject-b`)
+검토 `~/Documents/elsecrew-ade-multiproject-2026-11-26/REVIEW-pr20.md`(대상 5bcc7859).
+
+- **B1 설치와 대기 팀**: 설치 시작 검사에 '진행 중인 팀'(`workflow_chats`, 단계 사이·차례·바쁨 대기 포함)을 넣었다. 팀 루프가 직접 보내는 확인·시작도 설치 중이면 `providerBusy`로 막고(`handle_agent_request_inner`), 루프는 설치 중에 확인을 보내지 않고 멈추지 않은 채 기다린다(`poll_workflows`). 시험 `an_installation_and_a_waiting_team_never_overlap`.
+- **B2 실행에 묶이지 않은 실행 잠금의 복구**: `recover_unbound_run`. 근거는 게시 때부터 있다. 공급자 프로그램은 잠금에 뿌리 프로세스가 기록된 뒤에만 관문에서 풀려나고, 엔진이 죽으면 관문은 파이프가 닫혀 그냥 끝난다. 파일 잠금을 잡을 수 있고(주인 없음) 기록이 비었거나 기록된 프로세스가 모두 끝났으면 회수한다(종료 표시는 있어도 된다). 묶인 잠금도 기록이 비었으면 같은 근거로 회수한다. 앱 시작(`release_settled_fences`)과 연결 확인 복구(`recover`)에서 돈다. 시험 `a_checks_or_model_lists_hold_left_by_a_crash_is_recovered_by_its_own_proof`(실제 예약: 모델 목록형·확인형을 비정상 종료), `a_crashed_checks_hold_is_freed_when_the_app_starts`(Codex·Claude, 빈 잠금·끝난 프로세스·종료 표시, 살아 있는 프로세스는 남음).
+- **B3 같은 작업의 후속 팀**: 새 팀이 시작되면 이전 팀의 루트를 지우고, 대기열에 넣은 시작은 `workflow_queued_roots`로 짝지어 첫 실행을 새 루트로 알린다. 실행 ID는 실행마다 새 UUID라 재사용되지 않는다. 문제는 ID 재사용이 아니라 이전 팀의 루트를 빌려 쓴 것이었다. 시험 `follow_up_teams_of_one_task_that_wait_their_turn_each_get_their_own_root`(같은 작업 후속 팀 두 번이 대기열을 거침), Node `later queued teams of one task each start as a new root; a spent root stays refused`.
+- **I1 형제 소켓**: 잠금을 지금 살아 있는 엔진이 쥐고 있어야 하고(우리가 잡을 수 있으면 거절), 프로그램을 아는 경로에서는 같은 서명된 Claude 프로그램이어야 한다(`proc_pidpath`). 시험 `another_live_runs_mux_is_admitted_only_while_its_engine_holds_its_hold`.
+- **I2 대기 순서**: 공급자별 도착 순서 대기열. 앞에 기다리는 작업이 있으면 새 시작·나중 단계도 줄을 선다. 자리 대기는 `providerBusy` 60초 시계를 쓰지 않는다. 시험 `a_freed_slot_goes_to_the_earliest_waiting_task`(C·B·D 순서, 자리가 비어도 D는 줄 섬, B의 바쁨 시계 비어 있음).
+- **I3 Codex 계정 확인**: 실행 잠금(`reserve_shared`)을 쓴다. 시험 `an_account_check_and_runs_go_side_by_side_and_signing_in_waits`.
+- **I4 수신함**: 목록은 확인 필요·진행 중을 검토 대기보다 앞에(`order_task_inbox`), 배지는 자르기 전 전체에서 센 `workingTasks`로. 시험 `work_and_questions_come_before_many_recent_reviews`, Node 수신함 두 시험 갱신.
+- **경미**: `task-inbox-model.ts` 끝 빈 줄 제거.
+- **검증**: `cargo test --workspace` core 267·protocol 75·sidecar 961·통합 16 실패 0, `npm test` 1016/1016, `pnpm build`, `git diff --check`, 네이티브 스모크 PASS(25·재시작 10, `pr-b/native-review`).
+  - 실제 동시 실행 재시험(`pr-b/real-review/real-run.json`, ps로 다른 Elsecrew 앱 없음 확인, 시험 프로젝트 삭제, 자기 PID만): Claude 2 + Codex 2 모두 성공, 최고 동시 4, Claude 54초·Codex 304초 겹침, 도중·뒤 Claude 확인 `connected`, 모델 목록 5·10.
+  - 렌더러 스모크 다크·라이트 36화면 대비 실패 0(`pr-b/smoke-review`). CI(04656952) macOS·Windows·website·GitGuardian 통과.
+  - 함정: 수신함 결과 계약이 바뀌면 Electron 메인 번들(`.vite/build/main.cjs`)도 다시 빌드해야 한다. 예전 번들은 `workingTasks`를 모르는 필드로 거절했다(`invalid project catalog fields`). `pnpm build`는 렌더러만 빌드하므로 `m5:smoke:multiproject`(`--build`)로 메인·프리로드를 함께 빌드했다.
+
+### 2026-11-27 · by Claude Opus 5.5 (claude-opus-5-5) — ADE multi-project PR-B: 한 에이전트의 여러 실행·차례 기다리기·전체 수신함 (`orca/ade-multiproject-b`)
+PR #18 머지(68503092) 뒤 WIP(afaaa370)를 그 위로 옮겨 이어 갔다. 설계 요약은 `docs/architecture.md` "한 에이전트의 여러 실행·차례 기다리기·전체 작업 수신함".
+
+- **P5 실행별 잠금**: 로그인·설치·엔진의 Claude 로그인 갱신만 배타 잠금(`<provider>-login.pending`), 실행·모델 목록·확인은 각자 `<provider>-run-<id>.pending`. 실행 중에는 엔진이 Claude 토큰을 직접 갱신하지 않는다. 영수증 schema 2(`lease`).
+- **P3′ 실행 상한**: 공급자마다 기본 3, 설정에서 1~6. 넘으면 팀 단계는 '차례를 기다리는 중', 사용자가 시작한 총괄은 대기열(`providerCapacity` → 나중에 `agent.teamRunAccepted`).
+- **P4 전체 작업 수신함**: 엔진 조회 `taskInbox`, 위쪽 막대 수신함, 프로젝트 배지도 엔진 목록으로 맞춤.
+- **실제 동시 실행에서 찾아 고친 것 3가지**(첫 시험에서는 같은 공급자의 두 번째 실행이 모두 실패했다)
+  - Claude: 같은 프로필 `tmp/`에 다른 실행의 `srt-mux-<pid>-<n>.sock`이 있으면 프로필 검사가 거절했다. 그 프로필의 Claude 실행 잠금에 기록된 살아 있는 프로세스의 소켓만 받아들이게 했다(`verify_claude_home_files`, 시험 `another_live_runs_mux_is_admitted_only_while_its_hold_records_it`).
+  - Codex·Claude: 시작은 엔진 단일 스레드에서 하나에 13~18초 걸리고, 그 사이 다른 시작의 확인 결과(유효 30초)가 낡았다. 25초를 넘으면 확인을 다시 한다(최대 2번, `drop_stale_start_discovery`).
+  - Claude: 초기화 응답 기한 15초가 다른 시작이 엔진을 잡은 시간까지 셌다(`response deadline`). 1초 넘는 틈은 기한을 그만큼 늦춘다(합계 120초까지, 시험 `stalled`·`overstalled`).
+  - 그 밖에: 프로필 항목이 목록과 확인 사이에 사라지면(다른 실행이 지움) 건너뛴다(Claude·Codex 프로필 검사).
+- **7e65e4a7에서 놓친 시험 9건**: 실행 잠금을 예전 `claude-login.pending` 이름으로 찾던 복구·삭제·재시작 시험 8건을 영수증의 실제 잠금 이름(`lease_name()`)으로 고쳤다. `fake_agent_cancel_uncertain_poison_survives_and_is_abandon_only`는 "살아 있는 실행 잠금이 있으면 복구는 busy"를 기대했다. P5에서는 복구가 살아 있는 실행 잠금을 건너뛰고 진행한다(`recover_run_holds`). 시험은 응답에 오류가 없고 잠금 내용이 그대로인지 본다. 끝난 뒤 미해결 실행이면 `providerLoginRecoveryRequired`인 것은 그대로다.
+- **실제 시험**(`scripts/m5-multiproject-real-run.cjs`, 개발 앱 데이터, 실행 전 ps로 다른 Elsecrew 앱 없음 확인, 시험 프로젝트는 끝에 삭제, 자기 PID 외 종료 없음)
+  - 최종(`~/Documents/elsecrew-ade-multiproject-2026-11-26/pr-b/real/real-run.json`): Claude 2개(1~1000) + Codex 2개(1~300) 동시 시작 → 4개 모두 성공, 폴링 최고 동시 4, Claude 두 실행 51초·Codex 두 실행 303초 겹침. 4개가 도는 중에 Claude 로그인 확인 `connected`, 두 공급자 모델 목록 5·10개. 끝난 뒤 두 연결 유지, Claude 확인 `connected`.
+  - Codex만(`pr-b/real-codex`): 두 실행 274초 겹침, 둘 다 성공.
+  - 토큰 갱신 충돌: 관찰하지 못했다. 다만 시험 동안 토큰 만료가 오지 않아 갱신 경쟁 자체가 일어났는지는 확인하지 못했다.
+  - 미해결 1건: 수정 전 4개 혼합 시험(Codex 1~1000)에서 Codex 하나가 60초에 실패했고 원인 기록을 남기지 못했다. 이후 같은 조건 재현에서는 실패가 없었다(Codex 1~1000은 10분 넘게 걸려 시험 시간 초과, 1~300은 약 290초).
+- **겹침**: PR #17(큰 줄 처리)은 rebase에서 충돌 없음. PR #19(ade-stability, 승인 경로·Codex 권한)와 같은 파일: `agent_runtime.rs`, `agent_runtime/discovery.rs`, `agent_runtime/native.rs`, `provider_claude_session.rs`, `provider_preflight_session.rs`, `provider_profile.rs`, `docs/history.md`, `src/locales/{ko,en}.ts`, `src/m5/styles.css`.
+- **검증**
+  - `cargo test -p elsecrew-sidecar`: 단위 945 통과. 통합 `stdio_process` 2건(`parallel_agent_streams` 4개 동시 fixture 실행)이 새 기본 상한 3에 걸려 실패했다. 시험이 상한을 4로 정하고 시작하게 고친 뒤 16건 통과.
+  - `npm test` 1012/1012, `pnpm build`, `pnpm m5:capture`(다크·라이트 36화면, 대비 실패 0, `36-run-limits` 캡처 추가).
+  - 네이티브 스모크 `m5:smoke:multiproject` PASS(25·재시작 10 확인).
+  - 캡처: `~/Documents/elsecrew-ade-multiproject-2026-11-26/pr-b/{smoke/{light,dark},native,real,real-codex}`.
+  - PR #20 열 때 `feature/ade`에 PR #19가 머지돼 충돌(`docs/history.md`만)이 났다. `feature/ade`를 병합(03e98c91)하고 다시 확인했다. `cargo test --workspace` core 267·protocol 75·sidecar 954·통합 16 실패 0, `npm test` 1015/1015, `m5:check:history` 통과. CI(03e98c91) macOS·Windows·website·GitGuardian 통과.
+- **다음 할 일**: 실행 시작을 엔진 처리 스레드 밖으로 옮기기(지금은 시작마다 13~18초 동안 다른 요청도 기다림). Codex 혼합 실패 1건 재현 시 원인 확인. Windows는 실행 경로가 비활성이라 미검증.
+
+### 2026-11-27 · by Claude Opus 5.5 (claude-opus-5-5) — PR #19 재검토(B1 미해소·중요 3) 마지막 라운드 (`orca/ade-d3-bigwrite`)
+재검토 `~/Documents/elsecrew-ade-stability-2026-11-26/REVIEW-pr19-2.md`(대상 37f9372d).
+
+| 지적 | 처리 | 시험 |
+| --- | --- | --- |
+| B1 로딩 중 상세를 닫아도 허용이 켜짐 | 요청마다 확인 상태 하나(`ApprovalReview`: 지금 펼쳐짐·검증된 전체·진행·세대)를 두고, 전이를 순수 함수로 만들었다(`reviewOpened`·`reviewReset`·`reviewProgress`·`reviewLoaded`·`reviewRetain`). 상세를 닫거나 요청 내용이 바뀌거나 다시 읽으면 처음부터 다시 확인하고 세대가 올라간다. 그 뒤 도착한 이전 세대의 로딩은 버린다. 실패 뒤 다시 펼치면 재시도한다. 허용 버튼 활성과 클릭 처리 모두 `reviewAllows` 하나를 쓴다(지금 펼쳐짐 + 모든 쪽 + 크기·해시 일치). | `PR #19 re-review B1: allowing needs the details open now…`(리뷰 재현: 펼침 → 로딩 중 닫음 → 늦게 완료 → 허용 불가) |
+| Codex 켬 상태 자동 허용 확대 | 규칙 제안은 `untrusted`로 시작한 스레드에서만 읽는다(`PendingApproval::parse_in_thread`, `TurnStart`→`TurnStream`). `on-request` 스레드에서는 예전처럼 즉시 거절한다. | core `a_trust_rule_proposal_is_an_approval_only_in_an_untrusted_thread`, `a_proposed_trust_rule_is_read_but_never_adopted`; sidecar `a_codex_command_asks_the_person_when_commands_are_off`(켬/끔 × 일반/제안/네트워크/작업 공간 밖) |
+| 실행 중 설정 변경이 진행 중 승인에 적용 | `untrusted` 스레드에서 온 명령 요청은 설정이 실행 중에 켜져도 앱이 자동 허용하지 않는다(`thread_untrusted`). | 같은 sidecar 시험 "turned on mid-run: still asks" |
+| I2 종료 이벤트 읽기 실패 시 예산 | 출력 처리 직후에도 종료가 확인되면 대기열을 비운다(`release_unanswerable`). 소유자가 버려질 때(drop)는 대기열과 함께 예산이 반환된다. | `requests_of_an_ended_run_give_back_their_budget`(종료 → 반환, 대기열 drop → 반환) |
+
+- **검증**: core 267, sidecar 관련 묶음, `npm test` 1011/1011, `pnpm build`. 전체 Rust·CI는 아래에 덧붙인다.
+- **전체 검증(e96fee95)**: `cargo test --workspace` core 267·protocol 75·sidecar lib 949·stdio_process 16 실패 0. CI(run 45862588223) macOS·Windows·website·GitGuardian 모두 통과. 남은 것: 노예 확인과 머지.
+
+### 2026-11-27 · by Claude Opus 5.5 (claude-opus-5-5) — PR #19 검토(차단 1·중요 2·경미 1) 반영과 Codex '명령 실행 허용' 일치 (`orca/ade-d3-bigwrite`)
+검토 `~/Documents/elsecrew-ade-stability-2026-11-26/REVIEW-pr19.md`(대상 f65683fd). 조정자 지시: 큰 입력은 전체를 본 뒤에만 허용, 모든 경로에서 예산 회수 증명, 명령 허용을 끄면 Codex도 매번 묻게.
+
+| 지적 | 처리 | 시험 |
+| --- | --- | --- |
+| B1 일부·빈 미리보기로 전체 허용 | 잘라 보여 주던 미리보기를 없앴다. 96KiB 넘는 입력은 정확한 원문(허용 응답이 되돌려 보내는 JSON 글)을 64KiB 쪽(UTF-8 경계)으로 나눠 보낸다. 카드는 '전체 내용 보기'를 펼치면 모든 쪽을 차례로 불러와 이어 붙이고, 크기·SHA-256이 엔진 값과 같을 때만 원문 전체를 보여 주며 허용을 켠다. 불러오지 못했거나 값이 다르면 허용할 수 없다. 엔진도 모든 쪽을 순서대로 내준 뒤에만 `acceptOnce`를 받는다. | owner 경로 `claude_large_tool_input_is_read_whole_before_allowing_and_its_budget_always_returns`(순서 밖 쪽·마지막 쪽 전 허용 거부, 이어 붙인 글 크기·SHA-256 = 엔진 값, 가짜 Claude가 받은 응답 SHA-256 일치), sidecar `a_large_tool_input_is_read_in_pages_that_join_to_the_exact_input`, core `a_large_write_is_kept_exactly_and_echoed_whole`(응답에 쪽 글이 그대로 포함), 화면 `a large Claude tool input arrives in pages…`, `the card's full content is the pages joined, checked…`, `canAcceptApproval` fullyRead |
+| I1 송신 버퍼·기한 | 큰 입력 예산이 요청 → 허용 응답 → 전송 계층으로 옮겨가, 다 쓰이거나 실패하거나 연결이 버려질 때까지 유지된다(대기+송신 합계 16MiB). 공급자가 30초 동안 읽지 않으면 그 연결만 실패한다(`SEND_STALL_MAX`). | `an_allow_reply_keeps_its_budget_until_written_and_a_stalled_write_fails`(다 씀·멈춤·버림 모두 반환) |
+| I2 종료 경로 예산 | 실행이 끝나면(종료 기록 성공 여부와 무관하게) 답할 수 없는 승인 대기열을 바로 비운다. 엔진 재시작은 새 프로세스라 예산이 0에서 시작한다. | owner 경로 4사례: 허용·전송 성공, 거절, 실행 종료 시 미응답, 전송 실패 — 모두 끝나면 예산 0 |
+| 경미 SHA-256 대상 | 카드 문구에 "이 JSON 글 그대로 기준"을 명시. | — |
+
+- **Codex 명령 허용(사용자 결정, 조정자 전달)**: 끄면 Codex 실행의 스레드를 `untrusted`로 시작해 안전한 읽기 외 명령은 매번 묻는다(카드). 켜면 지금처럼 `on-request`다. 설정 화면에 두 공급자 공통 의미를 적었다.
+  - **설치된 Codex 0.171 확인**: 프로세스 설정 `-c approval_policy="untrusted"`는 app-server가 "no longer supported"로 시작을 거부한다. `thread/start`의 `approvalPolicy:"untrusted"`는 받아 그대로 보고한다. 그래서 실행 인자·설정 검사는 `on-request`로 두고 스레드만 정책을 갖게 했다. `unless-trusted`·`on-failure`는 거부된다.
+  - `untrusted`의 명령 요청에는 "이 명령을 앞으로 항상 허용" 규칙 제안(`proposedExecpolicyAmendment`)이 붙는다. 파서가 이를 미지원 요청으로 보고 즉시 거절하던 것을, 작은 문자열 목록이면 읽고 적용하지 않도록 바꿨다(앱 응답은 `accept`/`decline`뿐).
+  - 정책은 실행 시작 때 프로젝트 설정으로 정한다(`codex_approval_policy`). `ExpectedProfile.approval`로 실행 인자·스레드 시작·보고값 검사·실행 직전 관찰값에 함께 흐른다. 다른 정책으로 만든 관찰값으로는 실행하지 않는다.
+  - 시험: core `the_requested_approval_policy_must_be_the_one_reported`, `thread_start_asks_for_the_runs_approval_policy`, `a_proposed_trust_rule_is_read_but_never_adopted`; sidecar `codex_launch_and_observation_follow_the_approval_policy`, `a_codex_command_asks_the_person_when_commands_are_off`.
+  - **실제 Codex 확인(기본 프로필, 제 앱 PID만)**: 명령 허용을 끄고 검증 역할에 `touch codex-probe.txt`를 시켰다. 1차는 0.171의 프로세스 설정 거부로 실행 준비가 실패했다(위 원인). 2차는 규칙 제안 때문에 앱이 자동 거절했다. 수정 뒤 3차에서 카드가 떴고, 40초 남아 있다가 '이번만 허용' 뒤 실행됐다(파일 생성, 종료 코드 0). 권한은 다시 켜고 다시 열어 확인했다. 정상 종료(engine exit 0). 증거 `~/Documents/elsecrew-ade-d3-bigwrite-2026-11-26/codex-*`.
+- **검증**: core 264, sidecar 관련 묶음, `npm test` 996/996, `pnpm build`. 전체 Rust·CI는 아래에 덧붙인다.
+- **전체 검증(c7face2b, feature/ade PR #18 병합 뒤)**: `cargo test --workspace` core 266·protocol 75·sidecar lib 948·stdio_process 16 실패 0, `npm test` 1010/1010, `pnpm build`, 렌더러 스모크 `pnpm m5:test:editor` 69/69. 병합 직후 sidecar의 Codex 채팅 시험 4개가 가짜 스레드의 고정 `on-request` 때문에 실패해, 가짜·시험 프로필을 `codex_approval_policy`에 맞췄다. CI(run 45858722062) macOS·Windows·website·GitGuardian 모두 통과. 그 앞 run 45854467204의 macOS 렌더러 스모크 1건(첫 작업 보내기 대기)은 재실행에서 통과한 일시 실패다. 남은 것: 노예의 B1 재확인, 머지.
+- **함정**: Codex 0.171에서 `approval_policy="untrusted"`는 프로세스 설정으로는 거부, 스레드 단위로는 허용. 정책을 바꿀 때 설치 버전으로 두 경로를 모두 확인한다.
+
+### 2026-11-26 · by Claude Opus 5.5 (claude-opus-5-5) — D3 실제 확인과 큰 Write 권한 요청 (`orca/ade-d3-bigwrite`, 기준 feature/ade f2d50132)
+조정자 지시: 1차에서 남은 두 가지(D3 권한 카드가 2~4초 만에 사라짐, 128KiB 넘는 Write 권한 요청이 세션을 끊음).
+
+- **D3 실제 확인 (기본 프로필, 개발 앱 PID 10110만 띄우고 종료, 실제 Claude·Codex)**
+  - 방법: 시험 프로젝트 `elsecrew-d2-image-test`의 '명령 실행 허용'을 잠시 끄고, 0.25초마다 카드 DOM을 표본으로 남겼다. 끝난 뒤 다시 켜고, 다시 열어 켜짐을 확인했다.
+  - Claude(개발 역할): `ls -la`·`wc -c README.md`·`git status` 카드 3장이 떴다. 모두 0.25초 안에 내용이 보였고("불러오는 중…"은 표본 1개), 응답할 때까지 사라지지 않았다(1분 57초·53초·50초 유지). 허용 2건은 실행됐고, 거절 1건은 "허용 안 됨"으로 남았다. 앱 로그 오류 0, 정상 종료(engine exit 0). 11-25의 "2~4초 만에 사라짐"은 PR #15(엔진 재시작·지연 제거) 뒤 재현되지 않는다.
+  - Claude CLI 2.1.328 확인: SDK 훅 콜백의 기본 대기는 600,000ms다(매처 `timeout`·`whenUnanswered`가 없을 때). 시간이 지나면 "PreToolUse hook did not respond before its timeout … The tool call was not executed"로 그 호출만 하지 않는다. 그래서 몇 초 만의 철회는 CLI 시간 제한 때문이 아니다. 당시 원인은 엔진 재시작·지연으로 본다(추정, 당시 로그로는 확정 못 함).
+  - Codex(검증 역할, `on-request`): 카드가 뜨는 경로가 없었다. 격리 공간 안 명령(`ls`·`touch`)은 명령 허용을 꺼도 묻지 않고 실행됐고, 네트워크 승격(`curl`)은 앱이 역할 경계 밖이라 묻지 않고 거절했다.
+  - **새 발견(미수정, 판단 필요)**: 프로젝트 '명령 실행 허용'을 꺼도 Codex는 격리 안 명령을 그대로 실행한다. 설정은 Codex가 승격을 요청할 때의 자동 허용만 정한다(`project_auto_approval`). Claude는 끄면 모든 Bash를 묻는다. 두 공급자의 의미가 다르다.
+  - 증거: `~/Documents/elsecrew-ade-d3-bigwrite-2026-11-26/`(`d3-claude.jsonl`, `d3-codex.jsonl`, `app-d3.log`). 앱 데이터 변화: 시험 프로젝트에 작업 3개, 명령 권한 끔→켬(설정 버전 증가).
+- **큰 Write 원인**: Claude의 모든 도구 호출은 PreToolUse 훅(`hook_callback`)으로 먼저 오고, 입력 전체를 담는다. 파일을 통째로 쓰는 Write가 128KiB를 넘으면 그 줄이 보호 프레임이라 거부됐다(PR #17). 또 허용 응답이 입력을 `updatedInput`으로 되돌려 보내 보내는 쪽 128KiB 상한도 넘었다. 재현: `without_session_lines_a_large_write_request_ends_the_session`(세션 모드 밖은 지금도 실패).
+- **설계와 수정**
+  - 세션 중 Claude 권한 요청(`can_use_tool`·`hook_callback`)만, 128KiB를 넘어도 **줄이지 않고 통째로** 받는다(`BoundedObservation::new_session_control`, 원문 줄 8MiB 상한·큰 줄 자리 규칙 그대로).
+  - 승인 파서(`claude_approval`)는 입력을 4MiB(`LARGE_TOOL_INPUT_MAX_BYTES`)까지, 128KiB 넘는 입력은 **프로세스 전체 16MiB 예산**(`LARGE_TOOL_INPUTS_HELD_MAX_BYTES`) 안에서만 보유한다. 응답·철회·폐기 때 예산을 돌려준다.
+  - 상한이나 예산을 넘으면 입력을 하나도 보관하지 않고(`withheld`) 그 요청만 거절한다. 안내는 "4MiB 넘음 — 나눠서 쓰라"(`LARGE_INPUT_GUIDANCE`)이며, 세션은 계속된다. 보류된 요청은 허용할 수 없다.
+  - 허용 응답은 원문을 그대로 되돌려 보낸다(최대 4MiB+64KiB, 세션에서만 이 크기 프레임 허용).
+  - 승인 카드: 96KiB를 넘는 입력은 원문 앞부분(긴 문자열 앞 2KiB + "…[N more bytes]")과 함께 전체 크기·SHA-256을 받는다. 카드에는 "허용하면 전체가 그대로 전달돼요"를 표시한다. 화면 계약은 `toolInputBytes`·`toolInputSha256`을 도구 요청에만, 둘 다 있을 때만, 범위 검사와 함께 받는다.
+  - 경계: 데이터 손상 — 승인하는 것과 보내는 것은 같은 원문이고 축약은 화면 보기에만 쓴다. 메모리 — 대기 중 큰 입력 합계 16MiB, 요청당 4MiB, 줄 처리 중 일시 사본은 큰 줄 자리 규칙 그대로. 8MiB 넘는 줄은 예전처럼 세션 실패.
+  - Codex 승인 요청은 명령(64KiB)·경로만 담아 이 문제가 없다.
+- **시험**: core `a_large_write_is_kept_exactly_and_echoed_whole`(훅·권한 요청 300KB 원문 보관·되돌려 보냄·예산 반환), `a_request_too_large_to_keep_is_refused_with_guidance`(4MiB 초과·예산 초과 보류, 안내 거절, 세션 계속, 응답하면 예산 회복), `permission_requests_handshake_and_results_are_never_shortened`(권한 요청은 바이트 그대로 통과), `claude_allow_echoes_the_original_input_after_shortened_frames`(축약된 assistant 뒤 큰 요청도 원문 되돌림); sidecar `a_large_write_request_is_allowed_whole_and_the_session_goes_on`(가짜 Claude가 받은 허용 응답 SHA-256이 원문과 일치, 이어서 답변), `only_a_session_sends_frames_over_the_line_bound`, `a_large_tool_input_is_shown_in_part_with_its_size_and_hash`; 화면 `a large Claude tool input arrives in part, with its full size and SHA-256`.
+- **검증**: core 261, sidecar 관련 묶음 통과, `npm test` 995/995, `pnpm build`. 전체 Rust·CI는 아래에 덧붙인다.
+- **전체 검증(12413137)**: `cargo test --workspace` core 261·protocol 75·sidecar lib 936·stdio_process 16 실패 0. PR https://github.com/wonseok-han/elsecrew/pull/19 (`--base feature/ade`), CI(run 45844680823) macOS·Windows·website·GitGuardian 모두 통과.
+- **남은 일**: Codex 검토 대응. 명령 허용 설정의 Codex 의미 차이를 어떻게 할지 판단. 8MiB 넘는 권한 요청 줄은 여전히 세션 실패. 큰 Write 실제 계정 확인은 출력 토큰 비용 때문에 하지 않았다(가짜 Claude 끝단 시험으로 대체).
+
+### 2026-11-27 · by Claude Opus 5.5 (claude-opus-5-5) — PR #18 3차 확인(B1 두 점) 반영 (`orca/ade-multiproject-a`)
+3차 확인 `~/Documents/elsecrew-ade-multiproject-2026-11-26/REVIEW-pr18-3.md`(대상 6859a030). B2는 해결로 확인됐다.
+
+- **원본 겹침도 첫 쓰기 전에**: 새 작업 폴더를 만들기 전의 `refuse_new_task_folder`가 기존 작업 공간뿐 아니라 그 프로젝트 자신·앱 데이터·다른 저장된 프로젝트와의 겹침도 본다. 이전에는 `~/elsecrew` 프로젝트에 `~/elsecrew/workspaces`를 쓰면 `workspaces/elsecrew`를 만든 뒤 거절했다.
+  - 시험: `a_task_folder_inside_the_project_itself_is_refused_before_anything_is_made`(프로젝트 안, 앱 데이터 안, 다른 프로젝트 안 → 거절되고 폴더에 아무것도 없음)
+- **Windows 경로 비교**: 경로를 구성 요소로 비교하는 순수 함수 `path_key_components`로 바꿨다. 구분자, `\\?\`·UNC 접두사, 드라이브 문자, 대소문자를 처리한다. 기록된 작업 공간 경로를 풀 수 없을 때는 폴더가 없는 경우만 기록 그대로 비교하고, 그 밖의 오류는 거절한다.
+  - 시험: `elsecrew-core` `path_key::tests::windows_paths_compare_by_components_case_prefix_and_separator`, `unix_paths_compare_by_components`. 함수를 `elsecrew-core::path_key`로 옮겨 macOS·Windows CI의 기준선 하네스(`cargo test -p elsecrew-core`)에서 돈다. sidecar CI는 sidecar 시험을 돌리지 않는다.
+- **검증**
+  - `cargo test -p elsecrew-sidecar`: 941 통과, 1 실패(`a_sign_in_hold_survives_a_device_renumbering_only_with_the_same_inodes`). 이 시험은 단독으로 3회 연속 통과했고, 직전 전체 실행(939)에서도 통과했다. 이번 변경은 로그인 잠금 코드를 건드리지 않아 병렬 실행 중 간헐 실패로 본다. 원인은 확인하지 않았다.
+  - 관련 시험 10개 통과.
+  - CI(041d91ef) macOS·Windows·website·GitGuardian 통과. Windows 기준선 하네스 기록에서 `path_key::tests` 두 시험이 통과한 것을 확인했다.
+
+### 2026-11-26 · by Claude Opus 5.5 (claude-opus-5-5) — PR #18 재확인(B1·B2 부분 해결) 반영 (`orca/ade-multiproject-a`)
+재확인 `~/Documents/elsecrew-ade-multiproject-2026-11-26/REVIEW-pr18-2.md`(대상 13081fd3).
+
+- **B1**
+  - 겹침 검사를 모든 초기화보다 앞으로 옮겼다. `project.open`은 빈 폴더 Git 기록이나 일반 폴더 링크를 만들기 전에 `refuse_workspace_overlap`을 한다. 새 작업 폴더는 `create_dir_all` 전에 `refuse_new_task_folder`를 한다.
+  - 선택 폴더는 실제 경로로 풀리지 않으면 거절한다. 비교는 구성 요소 단위이고, macOS에서는 대소문자를 무시한다.
+  - `.git/commondir`가 있는 저장소는 등록에서 거절한다. 쓰기 범위의 git 폴더는 `commondir`을 따라간다.
+  - 시험
+    - `nothing_is_written_before_an_overlapping_folder_is_refused`(빈 폴더·일반 폴더·작업 공간 안을 가리키는 옛 작업 공간 폴더 설정 → 폴더에 아무것도 생기지 않음)
+    - `a_shared_common_git_folder_is_refused_and_case_does_not_split_a_folder`
+  - 실행 중 링크·디렉터리 신원이 바뀌는 경합(같은 사용자가 의도적으로 바꾸는 경우)은 기존 위협 모형처럼 보장 범위 밖이다. 저장·합치기의 하위 경로는 링크를 따라가지 않는 열기·핸들 검사를 그대로 쓴다.
+- **B2**: 저장을 전부 아니면 무변경으로 바꿨다. 새 초안이 통째로 들어가지 않으면 다른 작업의 초안도, 이 작업 공간의 이전 초안(여러 파일)도 그대로다.
+  - 시험
+    - "a save over the bound leaves this workspace's earlier drafts of several files whole"
+    - 속성 시험 "property: whatever the order, a draft store only ever changes by a whole save or a forget"(무작위 40판 × 80단계: 저장·잊기·떠나기·한도 초과·쓰기 거절)
+    - 보관소 한도 시험 갱신
+- **검증**
+  - `cargo test -p elsecrew-sidecar` 단위 939, 통합 16 통과.
+  - `npm test` 1008/1008, build, 렌더러 스모크 69/69.
+  - CI(d9fc2071) macOS·Windows·website·GitGuardian 모두 통과.
+
+### 2026-11-26 · by Claude Opus 5.5 (claude-opus-5-5) — PR #18 독립 검토(차단 2·중요 3·경미 1) 반영 (`orca/ade-multiproject-a`)
+검토 `~/Documents/elsecrew-ade-multiproject-2026-11-26/REVIEW-pr18.md`(대상 82284ace). PR-B(`orca/ade-multiproject-b`, 로컬 WIP 커밋)는 이 수정이 머지될 때까지 멈췄다.
+
+- **B1 경로 겹침**
+  - 차단 판단을 작업 ID에서 실제 쓰기 경로로 바꿨다(`project/write_scope.rs` `WriteScope`: 작업 공간·프로젝트 폴더·저장소 git 폴더, 링크 해석). git 폴더가 같거나 폴더가 서로 안에 있으면 같은 잠금이다. 같은 저장소의 작업끼리는 이제 서로 기다린다. 경로를 구하지 못하면 fail closed.
+  - 등록에서도 거절한다: 작업 공간 안이나 작업 공간을 담은 프로젝트, 작업 공간 안의 작업 공간 폴더, 기존 작업 공간과 겹치는 새 작업 폴더.
+  - 시험
+    - `a_project_or_workspace_folder_overlapping_a_tasks_workspace_is_refused`
+    - `write_scopes_meet_on_a_shared_repository_or_nested_folders`
+    - 경합 시험을 고침: 같은 저장소 C는 거절. 다른 저장소 B는 실제 저장(시작·조각·확정)과 합치기, D는 실제 버리기. A의 쓰기 회차가 그 사이에 늘었음을 확인한다.
+- **B2 초안 유실**: 보관소가 다른 작업의 초안을 지우지 않고, 읽을 수 없는 옛 항목을 그대로 두며, 쓰기 거절 때 있던 것을 지우지 않게 바꿨다. 같은 작업의 다른 작업 공간 항목도 덮지 않는다. 못 넣는 새 초안은 보관하지 않고 `save`가 false를 돌려준다.
+  - 시험: "kept drafts survive other saves: …", "leaving keeps another task's earlier draft; when the store is full the view stays …", 보관소 한도 시험 갱신.
+- **I1**: 초안 보관 확인을 `releaseView` 앞으로 옮겼다(`prepareLeaveKeepingDrafts`). 실패하면 감시를 떼지 않고 그대로 머물러 이유를 보인다. 시험 "the switch keeps drafts before it lets go; …"
+- **I2**: 작업 읽기에 실패한 승인 요청은 다음 목록에서 다시 다룬다. 질문 알림은 몇 번 다시 읽는다. 시험 "an approval whose task read failed once is announced on the next list"
+- **I3**: 엔진 `workStatus`(모든 프로젝트의 바쁜 작업)로 업데이트 다시 시작과 배너를 판단한다. 읽지 못하면 일하는 중으로 본다.
+- **M1**: 카드가 지금 대화 페이지에 없으면 그 페이지를 열고 카드로 간다(`revealStage`).
+- **실제 앱(네이티브 스모크)**: 앱을 닫고 다시 여는 단계를 더했다. 두 프로젝트가 일하는 중에 닫고 같은 앱 데이터로 열면, 두 실행 모두 `canceled`로 정리되고 두 작업을 오갈 수 있었다. 두 단계 모두 PASS.
+  - 발견: 다시 열 때 main이 엔진에 `--storage-seal`을 넘긴다. fixture 스모크의 spawn 대체가 이를 그대로 넘겨야 한다.
+- **검증**
+  - `npm test` 1000/1000, build.
+  - 렌더러 스모크 69/69. 가짜 bridge에 `workStatus` 답을 추가했다. 없으면 '일하는 중'으로 판단해 업데이트 준비 검사가 실패한다.
+  - `cargo test -p elsecrew-sidecar` 단위 928 통과(무시 45), 통합 16 통과.
+  - feature/ade(PR #17 병합 f2d50132)를 병합했다(history 맨 위 엔트리 충돌만 있었고 양쪽 모두 남김, `m5:check:history` 누락 0). 병합 뒤 관련 sidecar 31개와 `npm test` 1006/1006을 다시 돌려 통과했다. CI(12f8d429) macOS·Windows·website·GitGuardian 모두 통과.
+
 ### 2026-11-26 · by Claude Opus 5.5 (claude-opus-5-5) — 여러 프로젝트 동시 작업 PR-A: 단계 막대 전체 보기·실행 중 전환·작업 단위 쓰기 차단 (`orca/ade-multiproject-a`, 기준 feature/ade 331a206d)
 계획·조사 `~/Documents/elsecrew-ade-multiproject-2026-11-26/PLAN.md`(본문 + 부록 "Orca 방식과 비교"). 현행 설명은 architecture "여러 프로젝트 동시 작업".
 
