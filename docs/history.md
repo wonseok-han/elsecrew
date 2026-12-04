@@ -2,6 +2,14 @@
 
 최신 macOS visible combined 측정(2026-11-10, HEAD1ebf8383)은 유휴441.58MiB만400MiB 기준을 초과했다. 최대746.36MiB·잔류증분33.34MiB·입력29.7ms·main/renderer long-task35.653/55ms는 이번 단회에서 기준 이내다. 진단 FAIL이며 전체G6/10회 반복 통과는 아니다. 시험 앱/임시 프로젝트는 정리했다. 유휴 예산은 사용자 승인으로512MiB로 변경했으며 과거 FAIL은 보존한다. Windows 후보076e23a0 추가CI 승인·실제 재검증 및 최종 통합·출시 검증이 남는다.
 
+### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — CI 적용 결과·운영 기준 문서 반영과 main 반영·Ruleset·T8~T10 (`orca/docs-ci-ruleset-results`, 기준 feature/ade = main fa9e21da)
+
+- **main 반영(오너 승인 e2979)**: Ruleset 적용 전에 `fa9e21da`를 `main`에 fast-forward push했다(`cfb92015` → `fa9e21da`, force 없음). `CI push` run 47074386596 attempt 1은 `checks / sidecar (macos, chat)` 러너 미할당 0스텝 취소로 failure였다. verdict는 `sidecar=abandoned`, gate는 `checks=abandoned`. 오너 승인(e3021)으로 `--failed` 1회 재실행했고 attempt 2는 9개 success였다. 이 SHA에 `CI gate (PR)` 체크는 없다. 앞서 PR #31 병합 `b3dc9b41`(run 47056659137)과 PR #30 병합 `fa9e21da`(run 47069789679)의 `feature/ade` push도 9개 success였다(T8).
+- **Ruleset 적용**: `28647028` `CI gate (PR) required (main)` strict true, `28647029` `CI gate (PR) required (feature/ade)` strict false. 둘 다 active, bypass 없음. 필수 검사는 `CI gate (PR)` 15368 + GitGuardian 46505이고, `rulesets/<id>` 상세 조회로 확인했다.
+- **T9·T10(시험 PR #32, close·브랜치 삭제 완료)**: 초안 run 47083703386에서 `CI gate (PR)`이 `CI 미검증(초안)`으로 failure였고 `BLOCKED`였다. T9 `workflow_dispatch` run 47083815290은 9개 success였지만, PR 체크 목록에 나타나지 않았고 `BLOCKED`가 유지됐다. Ready run 47087257854는 실행 중 내내 `BLOCKED`였고, sidecar storage-a·storage-b가 러너 미할당 0스텝 취소로 끝나 gate failure, `BLOCKED`였다(재실행 안 함). `CLEAN` 전이는 Ruleset 활성 뒤 첫 실제 PR인 이 문서 PR에서 확인한다.
+- **문서**: `CI-TRIGGER-DESIGN.md` 상단 상태, §6-3·4·5(실제 Ruleset 2개 표), §6-6 운영 기준(신규), §7 롤백(두 id), §8 안내, §9 표, §10.4(신규)를 갱신했다. 핵심 결정·발견의 CI 항목을 "CI 필수 검사와 운영 기준"으로 교체했고 `docs/README.md` 색인 한 줄을 고쳤다. `docs/architecture.md`·`AGENTS.md`·`CLAUDE.md`·`docs/procedures/`에는 "8개 통과" 관례가 없어 바꾸지 않았다. 코드·시험·workflow 변경은 없다.
+- **다음 할 일**: 이 PR의 CI에서 `BLOCKED` → `CLEAN` 전이를 확인한다(결과는 PR과 다음 엔트리에 남긴다). 병합은 별도 승인이다. 앞으로 `feature/ade` → `main`은 PR로 한다.
+
 ### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — PR #30 최종본: 통합본 ac2bebdd + feature/ade(b3dc9b41, PR #31 CI 분리) 머지 (`orca/ade-pr30-final` → PR 브랜치 fast-forward)
 
 - 오너 A안 승인: PR #30에 통합본을 반영하고 1회 push·CI까지 진행한다. 독립 최종 검토와 병합은 별도 승인이다. 오너는 실계정으로 모델 목록·사용량 정상 조회를 확인했다.
@@ -427,7 +435,13 @@ Codex 3차 확인(HEAD fcb5d7e1): B1 해소·두 속성 시험 유효, B2의 기
   - 새 필드는 공식 소스로 의미를 확인한 null 기본값만 목록에 더한다. 0.171에서는 `transparent_tcp`, 0.173에서는 최상위 `credentials`를 더했다(openai/codex#62358, 설정 항목이 없는 예약 테이블).
   - 값이 있거나 모르는 키가 오면 계속 거부한다. 거부 메시지에는 공개 명세 키 이름(`DOCUMENTED_POLICY_KEYS`)만 붙고, 그 밖의 키는 `unknown policy entries: N`으로 개수만 남는다.
 - **모델 목록과 공급자 연결(2026-12-03)**: sidecar는 앱 연결 설정이 꺼진 공급자의 `agent.getModelChoices`·`getCapabilities`·`run.startAgent`를 `providerDisconnected`로 거부한다(`lib.rs` `require_provider_connection`). sidecar client 오류 문자열에는 `requestBlocked: …`만 남아 code가 사라진다. 그래서 화면은 `useProviderConnections`(readConnections + `CONNECTIONS_CHANGED`)로 연결을 먼저 읽고, 미연결 공급자에는 요청하지 않는다. renderer smoke 가짜 bridge도 같은 거부를 흉내 내므로, 목록이 필요한 smoke 단계는 `window.m5SmokeConnect(runtime, true)`로 먼저 연결해야 한다. 연결되면 앱이 로그인 확인("check")을 스스로 보낸다.
-- **CI 필수 검사와 건너뛴 잡(2026-12-03 확인)**: `main`·`feature/ade`에 브랜치 보호·ruleset이 없어 GitHub가 강제하는 필수 검사가 없다("8개 통과"는 관례). GitHub는 잡 수준 `if`로 건너뛴 잡을 Success로 보고하고, `workflow_dispatch` 실행의 체크는 PR 필수 검사로 인정하지 않는다. 그래서 초안에서 잡을 건너뛰는 설계는 항상 `if: always()` 집계 잡 하나만 필수로 둬야 하며, 회색(skipped) 체크를 통과로 세지 않는다. 필수로 둘 판정 잡은 그 이벤트(pull_request) 전용 workflow에만 둔다 — 한 workflow에서 잡 수준 if로 판정 잡을 고르면 고르지 않은 쪽이 skipped(=성공)로 남는다. 설계 `docs/proposals/CI-TRIGGER-DESIGN.md`(PR #31, 아직 제안·미병합).
+- **CI 필수 검사와 운영 기준(2026-12-03 적용, 오너 확정)**: 상세·근거 `docs/proposals/CI-TRIGGER-DESIGN.md` §6-5·§6-6·§7·§10.4.
+  - **적용 상태**: PR #31(CI 분리, squash `b3dc9b41`)과 PR #30(`fa9e21da`)이 `feature/ade`에 병합됐고 `main`은 `fa9e21da`로 fast-forward됐다. Ruleset 2개가 active다. `28647028` `CI gate (PR) required (main)`(strict true), `28647029` `CI gate (PR) required (feature/ade)`(strict false). 둘 다 `bypass_actors: []`(오너도 `current_user_can_bypass: never`)이고, 필수 검사는 `CI gate (PR)`(Actions 15368)와 `GitGuardian Security Checks`(46505) 두 개뿐이다. `CI gate (push)`·`checks / …`·Vercel은 필수가 아니다.
+  - **통과 기준**: PR은 `CI gate (PR)` + GitGuardian success, 병합 뒤 통합 브랜치는 `CI push`의 `CI gate (push)` success다. 옛 "체크 8개 통과"처럼 개수를 세지 않는다.
+  - **PR 필수**: 통합 브랜치 병합 커밋에는 `CI gate (push)`만 생기고 `CI gate (PR)`는 생기지 않는다. bypass도 없으므로 `feature/ade` → `main` 반영도 직접 push(fast-forward 포함) 대신 PR로 한다. `main`은 strict라 PR 브랜치가 `main`에 대해 최신이어야 한다. 직접 push 거부는 시험하지 않았다(GitHub 문서에도 명시 없음). 막힌다고 보고 운영한다.
+  - **재실행 기준**: 코드 결함이 아닌 호스티드 러너 미할당 0스텝 취소(annotation `The job was not acquired by Runner of type hosted even after multiple attempts`, steps 0개)만 있으면 실패 잡만 `gh run rerun <id> --failed`로 1회 자동 재실행하고 사유를 보고한다. 재차 실패하거나 시험·빌드 오류면 멈추고 보고한다. macOS arm64 용량 부족으로 sidecar 잡에서 자주 난다.
+  - **건너뛴 잡 함정(그대로 유효)**: GitHub는 잡 수준 `if`로 건너뛴 잡을 Success로 보고하고, `workflow_dispatch` 실행의 체크는 PR 필수 검사로 인정하지 않는다(T9에서 확인). 그래서 초안에서 잡을 건너뛰는 설계는 항상 `if: always()` 집계 잡 하나만 필수로 둬야 하며, 회색(skipped) 체크를 통과로 세지 않는다. 필수로 둘 판정 잡은 그 이벤트(pull_request) 전용 workflow에만 둔다. 한 workflow에서 잡 수준 if로 판정 잡을 고르면 고르지 않은 쪽이 skipped(=성공)로 남는다.
+  - **롤백 순서**: 두 Ruleset을 먼저 `enforcement=disabled`로 끈 뒤 workflow를 되돌린다(반대면 모든 PR이 "Expected"로 막힌다).
 - **시험 안정성 함정(2026-11-27, ADE 안정화 B)**
   - flock은 열린 파일에 붙고, 같은 프로세스가 `pre_exec`(fork→exec)로 띄우는 자식은 exec 전까지 모든 열린 파일을 복사해 쥔다. 잠금 판단 직후 닫아도 자식 쪽 복사본이 잠금을 잠깐 유지한다. 그래서 복구 판단의 잠금(`lock_exclusive`)은 바쁘면 100ms 다시 묻고서야 "살아 있는 주인"으로 본다. 새 잠금 판단을 만들 때도 같은 방식을 쓴다. 실행 경로 전부를 posix_spawn으로 바꾸는 것은 범위가 커서 하지 않았다.
   - 세션 줄 읽기는 큰 줄 자리가 없으면 128KiB 경계에서 멈춘다(`provider_login_io`). 읽기 한 번이 경계를 넘으면 자리 검사를 건너뛴 채 줄이 끝날 수 있었다.
