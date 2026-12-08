@@ -91,7 +91,9 @@ app.whenReady().then(async () => {
     await ${waitFor("document.querySelector('.m5-open-preferences')", "settings entry")};
     // ADE U2: the home screen has no rail; settings is the gear in the top bar, as on the task screen.
     if (!document.querySelector('.m5-topbar .m5-open-preferences svg') || document.querySelector('.m5-project-rail')) throw new Error('settings must be the top bar gear and the home rail gone');
-    await ${waitFor("document.querySelector('.m5-app-statusbar').textContent.includes('Claude') && document.querySelector('.m5-app-statusbar').textContent.includes('연결 안 됨')", "both disconnected summaries")};
+    // Orca-style stage 1 (1d): the status bar sums up Codex usage only; Claude usage is not read.
+    await ${waitFor("document.querySelector('.m5-usage-trigger').textContent.includes('Codex') && document.querySelector('.m5-usage-trigger').textContent.includes('연결 안 됨')", "Codex disconnected summary")};
+    if (document.querySelector('.m5-usage-trigger').textContent.includes('Claude') || document.querySelectorAll('.m5-usage-summary').length !== 1) throw new Error('status bar must sum up Codex usage only');
 
     const usageHeight = document.querySelector('.m5-provider-usage').getBoundingClientRect().height;
     const statusTop = document.querySelector('.m5-app-statusbar').getBoundingClientRect().top;
@@ -245,7 +247,7 @@ app.whenReady().then(async () => {
     await ${waitFor("[...document.querySelectorAll('[aria-label=\"Codex connection\"] button')].some(b=>b.textContent==='Connect' && !b.disabled)", "explicit connect available")};
     if (window.m5SmokePrematureInstallReads !== 0) throw new Error('installation queried before initial storage admission');
     [...document.querySelectorAll('[aria-label="Codex connection"] button')].find(b=>b.textContent==='Connect').click();
-    await ${waitFor("document.querySelector('[aria-label=\"Codex connection\"]')?.textContent.includes('Codex is signed in')", "selected provider diagnosed and checked")};
+    await ${waitFor("document.querySelector('[aria-label=\"Codex connection\"]')?.textContent.includes('Signed in to Codex')", "selected provider diagnosed and checked")};
     if (window.m5SmokeLoginRequests.some(r => r.provider === 'claude' && !['diagnose','status'].includes(r.action))) throw new Error('unrequested Claude was checked');
     if (!document.querySelector('[aria-label="Codex connection"]') || !document.querySelector('[aria-label="Claude Code connection"]')) throw new Error('provider connection labels are not translated');
     await ${waitFor("[...document.querySelectorAll('[aria-label=\"Claude Code connection\"] button')].some(b=>b.textContent==='Connect' && !b.disabled)", "Claude explicit connect")};
@@ -564,7 +566,8 @@ app.whenReady().then(async () => {
     menu.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape',bubbles:true}));
     if (menu.open) throw new Error('project menu Escape failed');
     document.querySelector('.m5-usage-trigger').click();
-    await ${waitFor("document.querySelector('.m5-app-statusbar').textContent.includes('Codex') && document.querySelector('.m5-app-statusbar').textContent.includes('31%') && document.querySelector('.m5-app-statusbar').textContent.includes('Claude') && document.querySelector('.m5-app-statusbar').textContent.includes('27%')", "both connected usage windows")};
+    await ${waitFor("document.querySelector('.m5-usage-trigger').textContent.includes('Codex') && document.querySelector('.m5-usage-trigger').textContent.includes('31%')", "Codex connected usage windows")};
+    if (document.querySelector('.m5-usage-trigger').textContent.includes('Claude') || document.querySelector('.m5-provider-usage-content').textContent.includes('Claude')) throw new Error('Claude usage must stay hidden');
     ${capture("11-usage-statusbar")}
     document.querySelector('.m5-usage-trigger').click();
     return { workerCreated: true, dockVerified: true, text: document.body.textContent };
@@ -1232,7 +1235,7 @@ app.whenReady().then(async () => {
     window.m5SmokeModelFailures = { codex: 'synthetic provider busy' };
     await ${waitFor("[...document.querySelectorAll('[aria-label=\"Codex 연결\"] button')].some(button => button.textContent === '연결하기' && !button.disabled)", "connection preference fixture after reload")};
     [...document.querySelectorAll('[aria-label="Codex 연결"] button')].find(button => button.textContent === '연결하기').click();
-    await ${waitFor("document.querySelector('[aria-label=\"Codex 연결\"]')?.textContent.includes('로그인이 연결됐어요')", "saved login after reconnect")};
+    await ${waitFor("document.querySelector('[aria-label=\"Codex 연결\"]')?.textContent.includes('Codex에 로그인되어 있어요')", "saved login after reconnect")};
     if (document.querySelector('.m5-provider-selection form')) throw new Error('saved agent choice was lost');
     if (!document.querySelector('[aria-label="Claude Code 연결"]')) throw new Error('added agent lost after reload');
     await ${waitFor("document.querySelector('.m5-home:not([hidden]) .m5-project-overflow')", "project removal on home")};

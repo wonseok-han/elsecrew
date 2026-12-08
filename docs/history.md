@@ -2,6 +2,36 @@
 
 최신 macOS visible combined 측정(2026-11-10, HEAD1ebf8383)은 유휴441.58MiB만400MiB 기준을 초과했다. 최대746.36MiB·잔류증분33.34MiB·입력29.7ms·main/renderer long-task35.653/55ms는 이번 단회에서 기준 이내다. 진단 FAIL이며 전체G6/10회 반복 통과는 아니다. 시험 앱/임시 프로젝트는 정리했다. 유휴 예산은 사용자 승인으로512MiB로 변경했으며 과거 FAIL은 보존한다. Windows 후보076e23a0 추가CI 승인·실제 재검증 및 최종 통합·출시 검증이 남는다.
 
+### 2026-12-08 · by Claude Opus 5.5 (claude-opus-5-5) — PR #34 게시·로컬 실행 준비·CI 실패 2건 수정 (`orca/ade-orca-style-stage1`, 기준 1e05a4f3)
+
+- **PR #34 게시(이전 Orca 작업자가 수행, 이번 작업에서 `gh pr view`·`gh pr checks`로 상태 확인)**
+  - `orca/ade-orca-style-stage1`을 push하고 PR #34 "Orca식 1단계: 사용자 CLI·터미널 로그인 재사용 (1a~1e, D1-B·D2)"를 만들었다. 대상은 `feature/ade`, 생성 시각은 2026-12-08T02:17Z, head는 1e05a4f3이다.
+  - 로컬 실사용 실행 환경을 `~/Documents/elsecrew-stage1-local-run/`(저장소 밖)에 준비했다. `start.sh`·`stop.sh`·`CHECKLIST.md`가 있고, 앱 데이터·작업 공간·시험 프로젝트를 이 폴더 안으로 분리한다.
+  - `start.sh`는 소스 HEAD가 1e05a4f3일 때만 실행한다. 이번 커밋으로 HEAD가 바뀌어 지금은 실행을 거절한다. HEAD 갱신은 다음 단계(독립 검증 뒤)에 한다.
+- **CI 실패 분석(run 47969537065)**: `checks / test (macos-latest)`, `checks / sidecar (macos, rest)`가 실패했고 그 결과 `verdict`·`CI gate (PR)`도 실패했다. 나머지 sidecar 3개, Windows test, website, GitGuardian은 통과했다.
+  1. 렌더러 스모크: 1d에서 상태 줄 사용량 요약을 Codex만 남겼는데(`provider-usage.tsx` `SHOWN=["codex"]`) 스모크 94행이 아직 'Claude'와'연결 안 됨'을 기다렸다. 같은 스모크의 뒷부분도 막혀 있었다. 1a의 문구 변경 전 기대인 'Codex is signed in'(250행)·'로그인이 연결됐어요'(1238행)·Claude 27%(567행)가 남아 있었다.
+  2. `stdio_process.rs` `binary_ready_status_quit_flow_marks_clean_and_exits_zero`: CI 기기에는 CLI가 없다. `lib.rs` 공급자 관문의 `cli_locator::locate(cli)?` 때문에 `agent.getCapabilities`가 `providerExecutableMissing` 오류(ok=false)를 돌려줬다. 로컬은 `~/.local/bin`에 CLI가 있어 통과했었다.
+- **수정(오너 선택지 A, e3449)**
+  - 스모크: 상태 줄에 Codex 요약 하나만 있고 Claude가 없음을 확인하도록 바꿨다(시작 시 '연결 안 됨', 연결 뒤 31%). 1a 문구는 'Signed in to Codex'·'Codex에 로그인되어 있어요'로 맞췄다.
+  - 엔진: `require_provider_connection`이 `bool`을 돌려준다. CLI를 못 찾았을 때의 분기는 새 `cli_gate`에 모았다. `agent.getCapabilities`만 `AgentRuntime::not_installed_capability`로 답한다. 이 능력은 `notInstalled`·`canStart: false`이고 계약 검증을 통과하며, 범위 지정 질의는 작업·역할 scope를 유지한다. 시작·모델 목록은 그대로 `providerExecutableMissing`이다.
+  - 설치 진행 중 `providerBusy` 관문은 '설치 안 됨' 응답보다 먼저 검사한다.
+  - 팀 루프는 `canStart: false`를 받으면 `notInstalled` 안내로 멈춘다(`orchestration_dispatch` 기존 경로).
+- **시험**
+  - 단위 시험 `missing_cli_answers_capability_not_installed_but_keeps_launches_blocked`: 메서드별 `cli_gate` 결정을 확인한다. 다른 오류는 바꾸지 않는다는 점과 `not_installed_capability`의 계약 유효성도 확인한다.
+  - stdio 시험 `binary_missing_cli_capability_is_not_installed_while_start_models_and_login_refuse`: 임시 HOME에서 두 CLI 경로를 없는 파일로 고정하고 실제 작업을 만든다. 범위 없음·범위 지정 능력은 `notInstalled`다. 모델 목록과 두 공급자의 `run.startAgent`는 `providerExecutableMissing`이고 실행 기록은 0개다. 두 공급자의 로그인 설치 확인(`diagnose`)도 `providerExecutableMissing`으로 실패한다.
+  - 변이 확인: `cli_gate`를 모든 메서드에 '설치 안 됨'으로 느슨하게 바꾸면 이 stdio 시험이 실패한다(모델 목록이 ok). 확인한 뒤 원래대로 되돌렸다.
+- **자체 검증(같은 코드, 이번 커밋 기준)**
+  - `pnpm m5:test:editor`: 69 PASS/0 FAIL. dark·light 렌더러 스모크가 모두 끝까지 통과했다.
+  - `cargo test --workspace`: core 280, protocol 75, sidecar 981(무시 48), stdio_process 17(무시 1) 등 모두 PASS, 실패 0. 처음 실행은 작업자 쪽 10분 시간 제한으로 중단돼 다시 돌렸다(시험 실패 아님).
+  - CLI 없는 격리 환경(`env -i HOME=<임시 빈 폴더> PATH=/usr/bin:/bin`, rustup 경로만 추가)에서 `cargo test -p elsecrew-sidecar --test stdio_process`: 17 PASS/1 무시. CI에서 실패한 `binary_ready_status_quit_flow_marks_clean_and_exits_zero`도 통과했다.
+  - `npm test` 1077 PASS, `pnpm build`(tsc 포함) PASS, `git diff --check` PASS, `node scripts/m5-history-entries.mjs origin/feature/ade` PASS.
+  - 컴파일 경고 2개(`ledger_append.rs:554`, `tests.rs:1386`의 불필요한 `mut`)는 이전부터 있던 것이다.
+- 로컬 커밋만 했다. push·병합·`start.sh` HEAD 갱신·실계정 호출은 하지 않았다. 미추적 검토 메모 7개는 커밋에 넣지 않았다.
+- **다음 할 일**
+  - 집중 독립 검증을 받는다.
+  - 통과하면 push로 PR #34 CI를 다시 돌리고, 로컬 실행 `start.sh`의 고정 HEAD를 갱신한다.
+  - 이전 엔트리의 남은 일(독립 검토, 실제 계정 확인, 2단계, Windows)은 그대로다.
+
 ### 2026-12-08 · by Claude Opus 5.5 (claude-opus-5-5) — Orca식 1단계 후속: 오너 결정 D1-B·D2 반영 (`orca/ade-orca-style-stage1`, 기준 f672f8df)
 
 - **오너 확정(갠프pm #263, e3366)** — 아래 12-08 마감 엔트리의 "오너 결정 대기" 두 건이 닫혔다.
@@ -309,6 +339,8 @@ PR #31(head 74833d1e) 독립 검토 PASS 뒤 보완 지시. 상세는 `docs/prop
     - 내장 sandbox는 디스크 읽기를 막지 않는다. 옛 이름 정책보다 후퇴한 부분이다. 오너 결정 D2(2026-12-08)로 1단계에서 수용했다(쓰기·`.git`·네트워크 차단은 유지). `-c` 읽기 제한은 2단계 재검토 과제다.
     - 앱에서 로그아웃하면 터미널 로그인도 풀린다.
     - 옛 `claude-profile-v1`·`codex-profile-v1` 폴더는 임시 폴더·잠금 용도로만 남고 지우지 않는다(3A).
+    - CLI를 못 찾으면(2026-12-08, PR #34 CI 수정) `agent.getCapabilities`만 오류 대신 `installationState: "notInstalled"`·`canStart: false`·`blockedReason: "notInstalled"` 능력을 돌려준다(범위 지정 질의는 scope 유지). `run.startAgent`·`agent.getModelChoices`·로그인 확인은 계속 `providerExecutableMissing`으로 막는다. 분기는 `lib.rs`의 `cli_gate` 한 곳이다. 관문은 `#[cfg(all(unix, not(test)))]`라 단위 시험에서는 꺼진다. 실제 동작은 stdio 시험 `binary_missing_cli_*`가 CLI 경로를 없는 파일로 고정해 기계와 무관하게 확인한다.
+    - 1a에서 로그인 문구를 바꾸면서 렌더러 스모크(`tests/m5-renderer-smoke-runner.cjs`)의 옛 문구 기대가 남아 있었다. 문구를 바꾸면 `pnpm m5:test:editor`까지 돌려야 한다. `npm test`는 이 스모크를 포함하지 않는다.
   - 아래의 "Codex 버전 변화와 권한 정책 비교"와 "Claude 내장 mod와 safe-mode" 항목은 이 결정으로 대체됐다. 과거 근거로만 읽는다.
 - **Codex 버전 변화와 권한 정책 비교(2026-12-03)** — *2026-12-04 Orca식 1단계에서 이름 정책과 `config/read` 비교를 제거해 대체됨*:
   - ChatGPT.app 번들 Codex는 스스로 업데이트되고, 앱은 이 번들을 1순위로 쓴다. 새 Codex가 `config/read`의 이름 붙은 권한 정책에 필드를 추가하면, 엄격 비교(`named_config.rs` `normalized_policy`)가 모델 목록·사용량·실행을 막는다. 로그인 확인과 연결 표시는 이 비교를 하지 않아 '연결됨'으로 남는다.

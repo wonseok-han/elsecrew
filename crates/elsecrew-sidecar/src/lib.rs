@@ -2617,8 +2617,12 @@ impl Sidecar {
         launching && self.install.blocks_provider_launch(&self.storage)
     }
 
-    fn require_provider_connection(&self, request: &RequestV1) -> Result<(), SidecarError> {
-        if !self.agent_runtime.uses_native_providers() || !matches!(request.method.as_str(), "run.startAgent" | "agent.getCapabilities" | "agent.getModelChoices") { return Ok(()); }
+    /// The provider must be connected in Settings and its CLI found.
+    /// `Ok(true)`: a capability query whose CLI is missing — it is answered
+    /// with a "not installed" capability (`canStart: false`) instead of an
+    /// error. Starts and model lists still refuse (`cli_gate`).
+    fn require_provider_connection(&self, request: &RequestV1) -> Result<bool, SidecarError> {
+        if !self.agent_runtime.uses_native_providers() || !matches!(request.method.as_str(), "run.startAgent" | "agent.getCapabilities" | "agent.getModelChoices") { return Ok(false); }
         let runtime = if request.method == "run.startAgent" {
             let chat = self.storage.projection_record("chat", request.params["chatId"].as_str().unwrap_or_default())?.ok_or_else(|| SidecarError::new("invalidParams","missing chat"))?;
             chat["record"]["roleSnapshots"].as_array().and_then(|roles| roles.iter().find(|r|r["roleId"] == request.params["roleId"])).and_then(|r| r["runtime"].as_str()).unwrap_or_default().to_owned()
@@ -2630,9 +2634,9 @@ impl Sidecar {
         // start's own preflight (`claude auth status`, Codex `account/read`).
         #[cfg(all(unix, not(test)))]
         if let Some(cli) = cli_locator::Cli::from_runtime(&runtime) {
-            cli_locator::locate(cli)?;
+            return cli_gate(&request.method, cli_locator::locate(cli).map(drop));
         }
-        Ok(())
+        Ok(false)
     }
 
     /// The provider a start request's role runs on, from its task's team.
@@ -2678,7 +2682,7 @@ impl Sidecar {
         if let Some(held) = self.preview_build_refusal(&request) {
             return Ok(held);
         }
-        self.require_provider_connection(&request)?;
+        let cli_missing = self.require_provider_connection(&request)?;
         // The team loop sends its checks and starts here directly, past the
         // outer admission: an installation in progress holds them as well
         // (PR #20 review B1).
@@ -2688,6 +2692,18 @@ impl Sidecar {
         {
             return Ok(HandledRequest::response(error_response(&request, "providerBusy", "requestBlocked",
                 "installation and provider work cannot overlap; check status or request cancellation")));
+        }
+        if cli_missing {
+            // Only `agent.getCapabilities` gets here (`cli_gate`).
+            let input: elsecrew_protocol::agent_adapter_v1::AgentCapabilitiesRequestV1 =
+                serde_json::from_value(request.params.clone())
+                    .map_err(|_| SidecarError::new("invalidParams", "invalid discovery request"))?;
+            return Ok(HandledRequest::response(
+                match self.agent_runtime.not_installed_capability(&self.storage, &input) {
+                    Ok(capability) => success_response(&request, capability),
+                    Err(failure) => project_error_response(&request, &failure),
+                },
+            ));
         }
         if request.method == "run.startAgent" {
             if let Some(runtime) = self.start_runtime(&request) {
@@ -3287,6 +3303,19 @@ fn project_error_response(request: &RequestV1, failure: &ProjectFailure) -> Resp
             retryable: false,
             outcome_unknown: Some(failure.outcome_unknown),
         }),
+    }
+}
+
+/// Orca-style stage 1 CLI gate: what a request does when the person's own
+/// CLI is found or not. `Ok(true)` only for a capability query of a missing
+/// CLI (answered "not installed"); a start, a model list or any other
+/// failure keeps the error, so nothing launches without the CLI.
+#[cfg(unix)]
+fn cli_gate(method: &str, located: Result<(), SidecarError>) -> Result<bool, SidecarError> {
+    match located {
+        Ok(()) => Ok(false),
+        Err(missing) if method == "agent.getCapabilities" && missing.kind() == "providerExecutableMissing" => Ok(true),
+        Err(error) => Err(error),
     }
 }
 
