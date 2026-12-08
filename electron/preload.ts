@@ -1,6 +1,5 @@
 import { PREVIEW_BUILD_CHANNEL_V1 as M5_PREVIEW_BUILD_CHANNEL, validatePreviewBuildIpcRequestV1, validatePreviewBuildIpcResultV1, type M5PreviewBuildBridgeV1 } from "../src/m5/contracts/preview-v1.ts";
 import { PREVIEW_CHANNEL_V1 as M5_PREVIEW_CHANNEL, PREVIEW_EVENT_CHANNEL_V1 as M5_PREVIEW_EVENT_CHANNEL, validatePreviewEventV1, validatePreviewIpcRequestV1, validatePreviewIpcResultV1, type M5PreviewBridgeV1, type PreviewEventV1 } from "../src/m5/contracts/preview-v1.ts";
-import { CLAUDE_USAGE_CHANNEL as M5_CLAUDE_USAGE_CHANNEL, validateClaudeUsageResult } from "../src/m5/contracts/provider-usage-v1.ts";
 import { GIT_SELECTION_CHANNEL as M5_GIT_SELECTION_CHANNEL, validateGitSelectionAction, validateGitSelection, type GitSelectionAction } from "../src/m5/contracts/git-selection-v1.ts";
 import { SAVE_RECOVERY_RESOLVE_CHANNEL as M5_SAVE_RECOVERY_RESOLVE_CHANNEL, validateSaveRecoveryResolveRequest, validateSaveRecoveryResolveResult } from "../src/m5/contracts/save-recovery-v1.ts";
 import { SAVE_RECOVERY_CHANNEL as M5_SAVE_RECOVERY_CHANNEL, validateSaveRecoveryRequest, validateSaveRecoveryResult } from "../src/m5/contracts/save-recovery-v1.ts";
@@ -273,10 +272,6 @@ contextBridge.exposeInMainWorld("m5Appearance", Object.freeze({
     const result: unknown = await ipcRenderer.invoke(M5_APPEARANCE_CHANNEL, theme);
     return { dark: field(result, "dark") === true, saved: field(result, "saved") === true };
   },
-}));
-
-contextBridge.exposeInMainWorld("m5ClaudeUsage", Object.freeze({
-  read: async () => validateClaudeUsageResult(await ipcRenderer.invoke(M5_CLAUDE_USAGE_CHANNEL)),
 }));
 
 // Result preview (ADE 1차-나 F12). On by default; with `ELSECREW_PREVIEW=0`

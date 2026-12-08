@@ -8,8 +8,6 @@ if (typeof require === "function") {
   window.m5SmokeMeasureOnly = measureRenderedContrast;
   window.m5SmokeMeasure = async (screen, options) => require("electron").ipcRenderer.invoke("m5-smoke-contrast", await measureRenderedContrast(screen, options));
 }
-window.m5SmokeClaudeUsageReads = 0;
-window.m5ClaudeUsage={read:async()=>{window.m5SmokeClaudeUsageReads++;return ({state:"available",usage:{windows:[{id:"primary",usedPercent:12,windowMinutes:300,resetsAt:null},{id:"secondary",usedPercent:27,windowMinutes:10080,resetsAt:null}]},checkedAt:Date.now()});}};
 let smokeConnections = {codex:false,"claude-code":false};
 window.m5SmokeModelQueries = [];
 window.m5SmokeCapabilityChecks = [];
@@ -111,6 +109,7 @@ window.m5Projects = { request: async (input) => {
     const workingTasks = items.filter(item => item.state !== "needsAttention" && item.state !== "recoveryRequired" && item.state !== "waitingForUser" && (item.state !== "reviewReady" || item.working || item.waiting)).map(({projectId, chatId}) => ({projectId, chatId}));
     return {schemaVersion: 1, action: "taskInbox", items, workingTasks};
   }
+  if (input.action === "getCliPaths" || input.action === "setCliPath") { const entry = runtime => ({pinned: input.action === "setCliPath" && input.runtime === runtime ? input.path : null, found: `/usr/local/bin/${runtime === "codex" ? "codex" : "claude"}`, source: "loginPath", version: "1.0.0"}); return {schemaVersion: 1, action: input.action, cli: {codex: entry("codex"), "claude-code": entry("claude-code")}}; }
   if (input.action === "getRunLimits") return {schemaVersion: 1, action: "getRunLimits", limits: window.m5SmokeRunLimits ?? {codex: 3, "claude-code": 3}};
   if (input.action === "setRunLimit") { window.m5SmokeRunLimits = {...(window.m5SmokeRunLimits ?? {codex: 3, "claude-code": 3}), [input.runtime]: input.limit}; return {schemaVersion: 1, action: "setRunLimit", limits: window.m5SmokeRunLimits}; }
   if (input.action === "releaseView" && input.projectId === "smoke_project") return {schemaVersion: 1, action: "releaseView", projectId: input.projectId};

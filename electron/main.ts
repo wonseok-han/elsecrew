@@ -1,5 +1,3 @@
-import { createClaudeUsageReader } from "./claude-usage.ts";
-import { CLAUDE_USAGE_CHANNEL, validateClaudeUsageResult } from "../src/m5/contracts/provider-usage-v1.ts";
 import { randomUUID } from "node:crypto";
 import { installAppUpdateMenu, type AppUpdateHandle } from "./app-update-menu.ts";
 import { installZoomGuardedMenu, zoomLevelAfter, type ZoomStep } from "./zoom-menu.ts";
@@ -674,30 +672,9 @@ function registerIpcHandlers(): void {
     }
     return validateInstallStatus(await sidecar.install(request));
   }));
-  const claudeUsage = createClaudeUsageReader(m5DataDirectory(), net.fetch as typeof fetch, async () => {
-    if (!sidecar) return false;
-    const attemptId = randomUUID();
-    try {
-      // Existing login admission/fence serializes renewal with Claude work.
-      let status = validateLoginStatus(await sidecar.login({provider:"claude", action:"check", attemptId}), "claude");
-      const deadline = Date.now() + 30_000;
-      while (status.attemptId === attemptId && ["starting", "verifying"].includes(status.state) && Date.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 200));
-        status = validateLoginStatus(await sidecar.login({provider:"claude", action:"status"}), "claude");
-      }
-      return status.attemptId === attemptId && status.state === "connected" && status.error === null;
-    } catch { return false; }
-  });
-  ipcMain.handle(CLAUDE_USAGE_CHANNEL, quietAfterQuit(async (event, ...args: unknown[]) => {
-    assertCurrentMainFrame(event);
-    if (args.length) throw new Error("usage takes no input");
-    if (!sidecar) throw new Error("sidecar was not started");
-    const before = await sidecar.projectCatalog({action:"getProviderConnections"});
-    if (before.action !== "getProviderConnections" || !before.connections["claude-code"]) return {state:"notConnected",usage:null,checkedAt:Date.now()};
-    const result = await claudeUsage.read();
-    const after = await sidecar.projectCatalog({action:"getProviderConnections"});
-    return validateClaudeUsageResult(after.action === "getProviderConnections" && after.connections["claude-code"] ? result : {state:"notConnected",usage:null,checkedAt:Date.now()});
-  }));
+  // Orca-style stage 1: Claude usage is no longer read. The app never reads
+  // a Claude sign-in (keychain or token) to ask for it; Codex usage still
+  // comes from Codex itself through the model catalog.
   gitPreparation = new GitPreparationClient(sidecarLaunch(m5DataDirectory()));
   const gitSelection = new GitSelectionStore(m5DataDirectory(), process.platform, app.getPath("userData"));
   ipcMain.handle(GIT_SELECTION_CHANNEL, async (event, ...args: unknown[]) => {
@@ -749,7 +726,6 @@ function registerIpcHandlers(): void {
       return { ...saved, action: "chooseWorkspaceFolder" };
     }
     const result = validateProjectCatalogResult(await sidecar.projectCatalog(request), request);
-    if (request.action === "setProviderConnection") claudeUsage.invalidate();
     return result;
   }));
   // A link in a team report: checked again here, shown in full in a native
@@ -774,7 +750,6 @@ function registerIpcHandlers(): void {
     const request = validateApprovalRequest(input);
     return validateApprovalResult(await sidecar.approval(request), request);
   }));
-  let lastClaudeConnectedAttempt: string | null = null;
   ipcMain.handle(LOGIN_CHANNEL, quietAfterQuit(async (event, input: unknown) => {
     assertCurrentMainFrame(event);
     if (!sidecar) throw new Error("sidecar was not started");
@@ -784,14 +759,9 @@ function registerIpcHandlers(): void {
       const runtime = request.provider === "claude" ? "claude-code" : "codex";
       if (connected.action !== "getProviderConnections" || !connected.connections[runtime]) throw new Error("providerDisconnected");
     }
-    if (request.provider === "claude" && !["status", "diagnose"].includes(request.action)) claudeUsage.invalidate();
     const result = await sidecar.login(request)
       .then(value => validateLoginStatus(value, request.provider))
       .catch((error: unknown) => { throw new Error(classifyLoginFailure(error)); });
-    if (request.provider === "claude" && result.state === "connected" && result.attemptId !== lastClaudeConnectedAttempt) {
-      lastClaudeConnectedAttempt = result.attemptId;
-      claudeUsage.invalidate();
-    }
     if (result.authUrl && request.action !== "cancel") {
       try { await shell.openExternal(result.authUrl); }
       catch {

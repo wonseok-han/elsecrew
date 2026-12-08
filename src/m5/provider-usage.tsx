@@ -6,6 +6,8 @@ import { loadModels, catalogCheckedAt, isCodexPolicyMismatch } from "./model-cat
 import type { ModelChoicesResult } from "./contracts/model-choices-v1.ts";
 
 const CONNECTION_RETRIES = 40;
+/** Only Codex reports usage since Orca-style stage 1 (Claude usage is hidden). */
+const SHOWN = ["codex"] as const;
 const CONNECTION_RETRY_MS = 3_000;
 
 type Entry = { usage: ModelChoicesResult["usage"]; checkedAt: number; failed: boolean; state?: ClaudeUsageResult["state"]; codexPolicy?: boolean };
@@ -41,11 +43,11 @@ export function ProviderUsage({ disabled }: { disabled: boolean }) {
             if(runtime === "codex" && window.m5Models) {
               const result=await loadModels(runtime,input=>window.m5Models!.request(input),force);
               entry={usage:result.usage,checkedAt:catalogCheckedAt(runtime) ?? Date.now(),failed:false};
-            } else if(runtime === "claude-code" && window.m5ClaudeUsage) {
-              const result=await window.m5ClaudeUsage.read();
-              entry={...result,failed:result.state!=="available"};
-              // Keep the display model list ready for role screens. A fresh
-              // remembered list is reused, so this rarely queries the provider.
+            } else if(runtime === "claude-code") {
+              // Orca-style stage 1: no Claude usage (the app does not read a
+              // Claude sign-in). Keep the display model list ready for role
+              // screens; a fresh remembered list is reused.
+              entry={usage:null,checkedAt:Date.now(),failed:false,state:"unavailable"};
               if (window.m5Models) void loadModels(runtime,input=>window.m5Models!.request(input)).catch(()=>undefined);
             } else entry={usage:null,checkedAt:Date.now(),failed:true};
           }
@@ -83,14 +85,14 @@ export function ProviderUsage({ disabled }: { disabled: boolean }) {
   }, []);
   return <div className="m5-provider-usage">
     <button ref={trigger} type="button" className="m5-usage-trigger" popoverTarget={popupId} title={t("m5.usage.title")} aria-label={t("m5.usage.title")}>
-      {(["codex","claude-code"] as const).map(runtime => {
+      {SHOWN.map(runtime => {
         const entry=entries[runtime];
         return <span className="m5-usage-summary" key={runtime}><b>{runtime === "codex" ? "Codex" : "Claude"}</b>{!connectionsKnown ? <span>{t("m5.usage.loading")}</span> : !connections[runtime] ? <span>{t("m5.connection.off")}</span> : entry?.usage?.windows.length ? entry.usage.windows.map(item=><span key={item.id}>{item.windowMinutes ? (item.windowMinutes >= 1440 ? t("m5.usage.days",{n:item.windowMinutes/1440}) : t("m5.usage.hours",{n:item.windowMinutes/60})) : t("m5.usage.window")} {Math.round(item.usedPercent)}%</span>) : <span>{busy ? t("m5.usage.loading") : "—"}</span>}</span>;
       })}
     </button>
     <div ref={popup} id={popupId} popover="auto" className="m5-provider-usage-content" onToggle={event => { if (event.newState === "open") { positionPopup(); void refresh(); } }}>
       <header><strong>{t("m5.usage.title")}</strong><button className="m5-usage-refresh" type="button" aria-label={t("m5.usage.refresh")} title={t("m5.usage.refresh")} aria-busy={busy} disabled={disabled || busy} onClick={() => void refresh(true)}><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5M20 7l-3-3"/></svg></button></header>
-      {(["codex", "claude-code"] as const).map(runtime => {
+      {SHOWN.map(runtime => {
         const entry = entries[runtime];
         return <section key={runtime}><strong>{runtime === "codex" ? "Codex" : "Claude Code"}</strong>
           {entry?.usage?.windows.length ? entry.usage.windows.map(window => <div key={window.id}>

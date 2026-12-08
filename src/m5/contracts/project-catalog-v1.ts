@@ -95,6 +95,8 @@ export type ProjectCatalogRequest =
   | { action: "taskInbox" }
   | { action: "getRunLimits" }
   | { action: "setRunLimit"; runtime: "codex" | "claude-code"; limit: number }
+  | { action: "getCliPaths" }
+  | { action: "setCliPath"; runtime: "codex" | "claude-code"; path: string | null }
   | { action: "list"; cursor: string | null } | { action: "reopen"; projectId: string } | { action: "releaseView"; projectId: string }
   | { action: "applicationCapabilities" }
   | { action: "inspectApplicationRetirement"; projectId: string; applicationId: string }
@@ -204,8 +206,17 @@ export type ProjectCatalogResult =
   | { schemaVersion: 1; action: "workStatus"; working: boolean }
   | { schemaVersion: 1; action: "taskInbox"; items: TaskInboxItem[]; workingTasks: TaskInboxWorking[] }
   | { schemaVersion: 1; action: "getRunLimits" | "setRunLimit"; limits: RunLimits }
+  | { schemaVersion: 1; action: "getCliPaths" | "setCliPath"; cli: CliPaths }
   | { schemaVersion: 1; action: "releaseView"; projectId: string }
   | { schemaVersion: 1; action: "reopen"; project: ProjectIdentityV1 };
+
+/** Where the person's own `claude`/`codex` is (Orca-style stage 1). */
+export type CliPathEntry = { pinned: string | null; found: string | null; source: "pinned" | "loginPath" | "fallback" | null; version: string | null };
+export type CliPaths = { codex: CliPathEntry; "claude-code": CliPathEntry };
+/** A pinned path: absolute plain text, no control characters (as the engine checks). */
+export function cliPin(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 1024 && value.startsWith("/") && !/[\p{Cc}]/u.test(value);
+}
 
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid project catalog object");
@@ -344,6 +355,12 @@ export function validateProjectCatalogRequest(value: unknown): ProjectCatalogReq
     if (request.confirmed !== true) throw new Error("deletion requires confirmation");
   } else if (request.action === "finishDeletions" || request.action === "workStatus" || request.action === "taskInbox" || request.action === "getRunLimits") {
     keys(request, ["action"]);
+  } else if (request.action === "getCliPaths") {
+    keys(request, ["action"]);
+  } else if (request.action === "setCliPath") {
+    keys(request, ["action", "runtime", "path"]);
+    if (request.runtime !== "codex" && request.runtime !== "claude-code") throw new Error("invalid cli agent");
+    if (request.path !== null && !cliPin(request.path)) throw new Error("invalid cli path");
   } else if (request.action === "setRunLimit") {
     keys(request, ["action", "runtime", "limit"]);
     if (request.runtime !== "codex" && request.runtime !== "claude-code") throw new Error("invalid run limit agent");
@@ -600,6 +617,22 @@ export function validateProjectCatalogResult(value: unknown, input: ProjectCatal
   } else if (request.action === "deleteChat") {
     keys(result, ["schemaVersion", "action", "projectId", "chatId", "projectClosed"]);
     if (id(result.projectId) !== request.projectId || id(result.chatId) !== request.chatId || typeof result.projectClosed !== "boolean") throw new Error("deletion identity mismatch");
+  } else if (request.action === "getCliPaths" || request.action === "setCliPath") {
+    keys(result, ["schemaVersion", "action", "cli"]);
+    const cli = result.cli as Record<string, unknown>;
+    if (!cli || typeof cli !== "object") throw new Error("invalid cli paths");
+    keys(cli, ["codex", "claude-code"]);
+    for (const runtime of ["codex", "claude-code"] as const) {
+      const entry = cli[runtime] as Record<string, unknown>;
+      if (!entry || typeof entry !== "object") throw new Error("invalid cli entry");
+      keys(entry, ["pinned", "found", "source", "version"]);
+      if (entry.pinned !== null && !cliPin(entry.pinned)) throw new Error("invalid cli pin");
+      if (entry.found !== null && !cliPin(entry.found)) throw new Error("invalid cli found path");
+      if (entry.source !== null && !["pinned", "loginPath", "fallback"].includes(String(entry.source))) throw new Error("invalid cli source");
+      if ((entry.found === null) !== (entry.source === null)) throw new Error("invalid cli source");
+      if (entry.version !== null && (typeof entry.version !== "string" || !entry.version || entry.version.length > 128 || /[\p{Cc}]/u.test(entry.version))) throw new Error("invalid cli version");
+    }
+    if (request.action === "setCliPath" && (cli[request.runtime] as Record<string, unknown>).pinned !== request.path) throw new Error("cli path not saved");
   } else if (request.action === "getRunLimits" || request.action === "setRunLimit") {
     keys(result, ["schemaVersion", "action", "limits"]);
     const limits = result.limits as Record<string, unknown>;

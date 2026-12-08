@@ -270,7 +270,7 @@ app.whenReady().then(async () => {
     await ${waitFor("!document.querySelector('main').inert && !document.querySelector('.m5-app-settings').inert", "failed update restores input")};
     const codexSection = () => document.querySelector('[aria-label="Codex 연결"]');
     const codexButton = text => [...codexSection().querySelectorAll('button')].find(b => (b.textContent === text || b.getAttribute('aria-label') === text));
-    await ${waitFor("document.querySelector('[aria-label=\"Codex 연결\"]').textContent.includes('이 앱에 Codex 로그인이 연결됐어요')", "automatic saved-login restoration")};
+    await ${waitFor("document.querySelector('[aria-label=\"Codex 연결\"]').textContent.includes('Codex에 로그인되어 있어요')", "automatic saved-login restoration")};
     if (document.getElementById('codex-connection-details').hidden) throw new Error('settings connection controls must stay visible');
     await ${waitFor("!document.getElementById('codex-connection-details').hidden", "connection settings expanded")};
     ${capture("02-settings-agents-expanded")}
@@ -293,7 +293,7 @@ app.whenReady().then(async () => {
     await new Promise(resolve => setTimeout(resolve, 650));
     if (window.m5SmokeLoginRequests.filter(r=>r.action==='recover').length !== 1) throw new Error('recovery automatically retried');
     codexButton('연결 상태 다시 확인').click();
-    await ${waitFor("document.querySelector('[aria-label=\"Codex 연결\"]').textContent.includes('이 앱에 Codex 로그인이 연결됐어요')", "verified cleanup resumes credential check")};
+    await ${waitFor("document.querySelector('[aria-label=\"Codex 연결\"]').textContent.includes('Codex에 로그인되어 있어요')", "verified cleanup resumes credential check")};
     if (window.m5SmokeLoginRequests.filter(r=>r.action==='recover').length !== 2 || window.m5SmokeLoginRequests.some(r=>r.provider==='codex' && r.action==='start')) throw new Error('recovery retried or started OAuth');
     // Connecting an agent that is not signed in starts its login right away;
     // the login button only remains for a later retry.
@@ -302,11 +302,10 @@ app.whenReady().then(async () => {
     await ${waitFor("[...document.querySelectorAll('button')].some(b => b.textContent === '로그인 취소' && !b.disabled)", "login waiting and cancellation")};
     [...document.querySelectorAll('button')].find(b => b.textContent === '로그인 취소').click();
     await ${waitFor("document.querySelector('[aria-label=\"Claude Code 연결\"]').textContent.includes('로그인을 취소했어요')", "canceled Claude login feedback")};
-    if (!document.querySelector('[aria-label="Codex 연결"]').textContent.includes('이 앱에 Codex 로그인이 연결됐어요')) throw new Error("Claude cancellation changed Codex status");
+    if (!document.querySelector('[aria-label="Codex 연결"]').textContent.includes('Codex에 로그인되어 있어요')) throw new Error("Claude cancellation changed Codex status");
     await ${waitFor("[...document.querySelectorAll('button')].some(b => b.getAttribute('aria-label') === 'Claude Code 로그인' && !b.disabled)", "retry Claude login")};
     [...document.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === 'Claude Code 로그인').click();
     await ${waitFor("document.querySelector('#claude-connection-code')", "connection code input")};
-    const usageReadsBeforeLogin = window.m5SmokeClaudeUsageReads;
     const codeInput = document.querySelector('#claude-connection-code');
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(codeInput,'synthetic#state');
     codeInput.dispatchEvent(new Event('input',{bubbles:true}));
@@ -317,9 +316,10 @@ app.whenReady().then(async () => {
     await ${waitFor("document.querySelector('#claude-code-help')?.textContent.includes('이메일 확인 번호가 아니에요')", "Korean code guidance")};
     await ${waitFor("[...document.querySelectorAll('button')].some(b => b.textContent === '연결 확인' && !b.disabled)", "code submit enabled")};
     [...document.querySelectorAll('button')].find(b => b.textContent === '연결 확인').click();
-    await ${waitFor("document.querySelector('[aria-label=\"Claude Code 연결\"]').textContent.includes('이 앱에 Claude Code 로그인이 연결됐어요')", "Claude code accepted")};
+    await ${waitFor("document.querySelector('[aria-label=\"Claude Code 연결\"]').textContent.includes('Claude Code에 로그인되어 있어요')", "Claude code accepted")};
     if (document.querySelector('#claude-connection-code')) throw new Error('submitted code input was retained');
-    await ${waitFor("window.m5SmokeClaudeUsageReads > usageReadsBeforeLogin", "usage refresh after successful login")};
+    // Orca-style stage 1: Claude usage is not read (no app access to a Claude sign-in).
+    if (window.m5ClaudeUsage !== undefined) throw new Error('Claude usage bridge must be gone');
     await ${waitFor("!document.getElementById('codex-connection-details').hidden && !document.getElementById('claude-connection-details').hidden", "both signed-in controls visible")};
     await new Promise(resolve => setTimeout(resolve, 600));
     const idleReads = window.m5SmokeLoginRequests.length;
