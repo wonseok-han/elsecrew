@@ -1,3 +1,101 @@
+### 2026-11-27 · by Claude Opus 5.5 (claude-opus-5-5) — PR #25 검토(차단 2·중요 5·경미 2) 반영 (`orca/ade-stab-a-engine`)
+검토 `~/Documents/elsecrew-ade-stab-2026-11-27/REVIEW-pr25.md`(대상 ce0bf4b1). 원칙: 확인에 실패하면 보호를 유지하고, 사람이 볼 안내와 안전한 해제 경로(소유 프로세스가 없음을 확인한 뒤)를 둔다. 현행 설명은 architecture "엔진 루프와 실행 시작".
+
+- **B1 예약 응답 유실**: 예약 이름을 main이 정한다(`preview.buildReserve {…, holdId}`, 같은 이름·작업이면 같은 답). 응답을 못 받으면 main이 그 이름으로 해제한다. 시험 `a_hold_whose_reserve_answer_was_lost_is_released_by_its_name`, Node `PR #25 review B1: …`.
+- **B2 복구 불능**: 새 엔진은 같은 앱의 보류는 그대로, 이전 앱 실행의 보류는 `stale`(계속 막음), 읽지 못하거나 믿을 수 없는 기록·앱 신원 없음은 `unknown`(모든 작업 바쁨)으로 되살리고 파일을 지우지 않는다. main이 엔진 준비 때마다 새 메서드 `preview.buildHolds {holds, leftoversSettled}`로 자기 목록과 이전 빌드 프로세스 종료 여부를 알리고, 끝났을 때만 풀린다. 남았으면 10초마다 다시 본다. 거절은 이유를 말한다(`BLOCKED_DETAIL`). 시험 `holds_a_new_engine_cannot_confirm_keep_blocking_until_the_app_settles_them`(손상 파일·다른 앱 소유자 주입), `holds_come_back_and_what_cannot_be_confirmed_keeps_blocking`, Node `PR #25 review B2: …`.
+- **I1 해제 기록 실패**: 쓰기 성공 뒤에만 메모리에서 지우고, 실패하면 오류로 답해 main이 다시 보낸다. 시험 `an_unwritten_release_keeps_the_hold_and_a_retry_frees_it`(쓰기 실패 주입 → 재시작 → 재시도).
+- **I2 미리 만든 명령의 인자**: 작업자는 서명 실행 파일 고정만 하고, 인자·환경은 실행 걸음에서 현재 파일 상태로 조합한다(`ClaudeCommand::with_pin`, `CodexCommand::with_pins`). 입력 비교 구조체는 없앴다.
+- **I3 오래된 확인 결과**: 예약 직전 `ready_check`가 25초 넘은 결과는 쓰지 않고 공급자를 다시 확인한다(최대 2번). 팀이 중단된 팀 단계·앱 종료 준비 중인 시작은 걸음을 밟지 않는다(`start_gate`). 시험 `a_check_too_old_to_reserve_on_is_checked_again_never_used`, 준비 중 취소 `a_start_stopped_or_quitting_during_preparation_never_takes_its_step`.
+- **I4 8MiB 넘는 Claude 요청**: 뼈대가 1MiB를 넘으면 128바이트 이하 문자열만 그대로 두어(상한 10MiB) 권한 요청 판별까지 간다. 보류 요청에는 거절에 필요한 필드만 남기고, 권한 파서는 입력·대상·훅 범위를 해석하지 않는다(`observe_withheld_parts`). 시험 core `streamed_requests_with_many_strings_or_a_long_path_reach_their_refusal`, 실제 승인 세션(가짜 Claude가 거절 문구 확인 후 다음 프레임) `claude_permission_requests_past_the_session_bound_are_declined_and_the_session_goes_on`. 처음 시도에서 '작은 문자열 다수' 프레임이 세션 예산(`session budget`)에 걸렸고, 필드만 남기게 해 해결했다.
+- **I5 측정**: 샘플러를 `scripts/m5-latency-sampler.cjs`로 빼서 타이머를 하나로 유지(전환·종료 때 취소), 판정은 Claude 2·Codex 2 시작이 모두 받아들여지고 작업 중 실행이 끝까지 살아야 부하로 인정한다. 작업 중 실행은 Codex(1~300)로 바꿨다(Claude는 긴 목록을 13초에 끝내 판정이 정확히 실패시켰다). 시험 `starting: the sampler keeps one timer however rounds switch`, `starting: a slow read, …`.
+- **M1 메모리**: 뼈대는 커지기 전에 검사, 앞부분 보관은 4,096개까지, 줄 머리는 고정 배열. 계산상 자리당 약 37MiB·둘 74MiB(실측 아님)를 `provider_login_io.rs`에 적었다.
+- **M2 기준**: 이번 측정의 기준은 `feature/ade` 5012329e(엔진과 앱 번들 모두, `--main`). 같은 개발 데이터·같은 부하(작업 중 Codex 1 옆에서 Claude 2·Codex 2 시작, 1초마다 세 읽기)에서 판정 문제 없음:
+
+  | 지표 | 전(5012329e) | 후 |
+  | --- | --- | --- |
+  | 4개 시작 응답까지 | 135.9초 | 58.8초 |
+  | 루프 한 번 최장 점유(시작 구간) | 23.3초 | 7.7초 |
+  | 시작 중 파일 읽기 / 승인 목록 / 작업 조회 p95 | 122.9 / 122.6 / 122.4초 | 36.8 / 36.2 / 35.9초 |
+  | 대조(작업 중 1개) 세 읽기 p95 | 0.48~0.95초 | 0.29~0.44초 |
+
+  - 1초 목표는 여전히 못 맞춘다(원장 쓰기 전체 재생 — 후속).
+- **함께 찾은 기존 결함**: 한 번의 읽기가 128KiB 경계를 넘으며 줄 끝까지 가져오면 큰 줄 자리 없이 처리했다(타이밍 의존, 부하 때 `a_session_waiting_too_long_for_a_slot_fails_alone` 2/3 실패로 드러남). 안정화 B(PR #24)가 같은 것을 읽기 크기를 경계+1바이트로 묶어 고쳐서, `feature/ade` 병합 때 B의 방식을 채택하고 내 중복 검사는 뺐다. 스트리밍 때문에 큰 줄 진행 시계는 `received` 기준을 유지했다.
+- **CI sidecar rest 묶음**: 재시작 시험 2건이 마지막의 팀 시작에서 CI 실행기에서만 실패했다(`fake agent control launcher failed: No such file or directory`, 재시작한 시험 엔진에서 가짜 에이전트 실행기를 띄우지 못함, 로컬은 같은 명령으로 통과 — 원인 미확인). 이 시험이 볼 것은 보류 해제이므로 실행 대신 보류 관문(`preview_build_refusal`·`write_refusal`)이 더는 거절하지 않는지 확인하게 바꿨다(`assert_released`).
+- **PR #24 병합**: 충돌은 `provider_login_io.rs`(B 쪽 파일에 내 스트리밍·시험을 다시 얹음)와 `docs/history.md`(두 쪽 엔트리 모두 유지)였다.
+- **검증**(PR #24 병합 뒤): `cargo test --workspace` core 272·protocol 75·sidecar 989·통합 16 실패 0. `npm test` 1050/1050, `pnpm build`, `git diff --check`, `m5:check:history` missing 0. 병합 전 실행에서는 `claude_project_consent_auto_approves_and_still_rejects_outside_files`가 부하로 한 번 실패했다(단독 통과).
+- **롤오버**: 엔트리 부분이 501줄이 되어 PR #15~#18 엔트리 12개를 `docs/archive/history-2026-11.md` 맨 위로 옮겼다(267줄).
+- **CI**(150f5c87): macOS·Windows·website·GitGuardian, sidecar 4묶음(chat·rest·storage-a·storage-b) 모두 통과.
+- **다음 할 일**: 노예 재확인 뒤 머지. 머지 뒤 후속(원장 쓰기 증분화, Codex `failed at initialize` 원인)은 따로 맡는다. CI에서만 재시작한 시험 엔진의 가짜 에이전트 실행기가 없던 원인은 미확인.
+
+### 2026-11-27 · by Claude Opus 5.5 (claude-opus-5-5) — ADE 안정화 A: 엔진 시작 구조·8MiB 넘는 줄·빌드 예약 재시작 (`orca/ade-stab-a-engine`, 기준 main 0eab5f67)
+현행 설명은 architecture "엔진 루프와 실행 시작". 조정자 지시 작업(안정화 B와 병렬).
+
+- **원인 실측**(단계 계측 `latency_log::step`, 개발 DB 234MB): 시작 13~18초의 대부분은 서명 실행 파일 재확인(전체 SHA-256, 시작 하나에 약 20번·한 번 0.5~0.85초)이었다. 4개 동시면 한 번의 폴링에서 모두 처리해 루프를 70~90초 잡았다. 남은 비용은 원장 쓰기(쓰기마다 이벤트 8,666개·46MB 전체 재생, 약 0.6초)와 프로세스 생성.
+- **구조**: (1) 서명 고정 실행 파일은 엄격한 창의 스탬프와 같으면 다시 읽지 않는다. (2) 명령 만들기(서명 확인)를 예약 전에 작업자에서, 예약→잠금→실행→기록은 루프 한 걸음 그대로(입력이 같을 때만 미리 만든 명령 사용). 지속 기록이 바퀴를 넘어 반쯤 남지 않아 새 취소·복구 창이 없다. (3) 한 바퀴에 무거운 걸음 하나, 오래된 시작부터. (4) 기다리는 요청을 250ms 안에서 이어 답한 뒤 폴링. 재확인 우회(`drop_stale_start_discovery`)는 제거(4개 동시 확인 결과 최대 나이 24초 < 30초), Claude 초기화 기한 보정은 백업 등 다른 긴 점유 때문에 유지.
+- **8MiB 넘는 줄**: `OversizedLineStream`(뼈대만 보유). 통째로 읽은 줄과 결과 바이트 동일. 그 크기의 Claude 권한 요청은 입력 없는 보류 요청 → 거절 안내, 세션 유지. 디스크 임시 저장은 쓰지 않았다(4MiB 넘는 입력은 정책상 승인 불가라 원문을 둘 이유가 없음).
+- **빌드 예약 재시작**: `preview-build-holds-v1.json`(앱 신원 = 엔진 부모 pid+시작 시각). 같은 앱이면 요청 전에 복구, 아니면 삭제. main은 닿지 않은 해제를 새 엔진 준비 때·3초마다 재전송.
+- **측정**(`node scripts/m5-latency-run.mjs --starting`, 실제 계정·개발 데이터, 작업 중 Claude 1 옆에서 Claude 2·Codex 2 동시 시작, 1초마다 세 읽기를 기다리지 않고 보냄). 기준 엔진 = origin/main 빌드.
+
+  | 지표 | 전(main) | 후 |
+  | --- | --- | --- |
+  | 4개 시작이 모두 응답하기까지 | 119초 | 52.6초 |
+  | 루프 한 번 최장 점유(시작 중) | 약 92초 | 8.6초 |
+  | 시작 중 파일 읽기 p95 | 91.6초 | 38.1초 |
+  | 시작 중 승인 목록 p95 | 91.3초 | 37.9초 |
+  | 시작 중 작업 조회 p95 | 91.2초 | 37.9초 |
+  | 대조(작업 중 1개) 세 읽기 p95 | 1.2~1.4초 | 0.20~0.31초 |
+
+  - 목표(1초)는 못 맞췄다. 시작 전 확인 단계부터 엔진이 거의 포화(초당 약 8건, 요청당 100ms+, 폴링 1회 0.3~0.5초)라 시작 걸음(3.5~5초) 동안 쌓인 요청이 늦게 빠진다. 원인은 원장 쓰기마다 전체 재생 — 후속 과제.
+- **실제 동시 실행 재시험**(`pr/real-final-2`, ps로 다른 앱 없음 확인, 시험 프로젝트 삭제, 자기 PID만): Claude 2 + Codex 2 모두 성공, 최고 동시 4, Claude 72초·Codex 601초 겹침, 도중·뒤 Claude 확인 `connected`, 모델 목록 5·10. 첫 시도(`real-final`)는 Codex 하나가 스레드 시작 뒤(생성 36초 후) `cleanExit` 실패, 원인 기록 없음. 그래서 실제 시험 스크립트가 엔진 stderr를 남기게 했다(`engine-stderr.log`, `ELSECREW_REAL_SIDECAR`로 다른 엔진 지정).
+  - 같은 DB·같은 시험을 기준(main) 엔진으로(`real-baseline`): Codex 하나 실패, stderr `native Codex transport failed at initialize`. Codex 준비 예산 30초(`PREFLIGHT_BUDGET`, 한 폴링에 한 프레임)를 시작들의 긴 루프 점유가 먹은 것 — PR #20의 미해결 Codex 실패도 같은 원인으로 추정(확인 아님). 이번 변경은 그 점유를 줄인다. 첫 시도의 실패 단계는 이와 달라 원인 미확인.
+  - 실행 중 엔진 루프는 거의 쉬지 않았다(런타임 폴링 76%·요청 23%, 폴링 1회 중앙값 325ms). Codex 1~300이 601초였다(기준 엔진 단독 Codex 343초, PR #20 때 약 300초). Codex는 폴링 한 번에 실행당 한 프레임만 읽고(`advance_text_candidate`), 폴링 비용은 실행 수에 비례한다(실행당 약 0.17초). 기준 쪽은 Codex 하나가 70초에 실패해 나머지가 혼자 돌았고(초당 약 4.5프레임, 폴링 0.2초), 이번 쪽은 Codex 둘이 끝까지 함께 돌아 실행당 초당 2.2프레임(폴링 0.34초)이었다. 루프 런타임 점유는 둘 다 30초 중 22~24초로 같아 이번 변경의 회귀가 아니라 부하 차이로 본다. 폴링 비용의 큰 몫은 원장 쓰기다(후속).
+- **시험**: architecture 절의 목록(sidecar 6·core 4·Node 3). 검증: `cargo test --workspace` core 271·protocol 75 통과, sidecar 단위 973 통과·3 실패(로그인 잠금 복구 2·Claude 승인 1, 다른 워커의 전체 시험과 동시 실행 중 부하성, 단독 재실행 모두 통과), 통합 16 통과. `npm test` 1046/1046, `pnpm build`.
+- **겹치는 파일(안정화 B 확인 필요)**: 부하성 실패 3건(`chat/tests.rs` 로그인 잠금 시험, `chat/tests/claude_native.rs`)은 B의 안정화 범위. 내가 고친 시험 파일은 `tests.rs`·`orchestration_dispatch.rs`(시험 추가)·`tests/m5-preview-build.test.mts`·`tests/m5-latency-judge.test.mts`.
+- **PR #25**(base `feature/ade`): CI(e41a8e89) macOS·Windows·website·GitGuardian 통과. Codex 검토는 조정자가 붙인다.
+- **다음 할 일**: 원장 쓰기 증분화(쓰기마다 전체 재생 제거) — 시작·출력 모두의 루프 점유 주원인. Codex 실행 중 `cleanExit` 실패 원인(stderr 기록으로 재현 시 확인). Windows는 실행 경로 비활성이라 미검증.
+### 2026-11-27 · by Claude Opus 5.5 (claude-opus-5-5) — PR #24 검토(차단 0·중요 3·경미 2) 반영 (`orca/ade-stab-b`)
+검토 `~/Documents/elsecrew-ade-stab-2026-11-27/REVIEW-pr24.md`(대상 ffe17d30). PR #25(안정화 A)와 `provider_login_io.rs`·`provider_login_process.rs`가 겹친다. 먼저 머지되는 쪽에 나중 쪽이 맞춘다.
+
+- **I1 경계 프레임**: 본문이 정확히 128KiB인 줄이 개행을 읽기 전에 자리를 기다렸다. 자리 없는 세션 읽기는 경계 **+1바이트**까지 읽는다. 자리는 개행 없이 경계를 넘었을 때(`pending > bound`)만 잡는다. 시험 `a_line_at_the_bound_needs_no_slot_and_one_byte_more_does`: 두 자리를 다 잡은 채 본문 128KiB−1·128KiB는 바로 받고, +1은 기다리며 버퍼는 경계+1이다. 자리 없는 연결의 버퍼 상한 단언도 +64KiB에서 +1로 좁혔다.
+- **I2 합산 지연**: 잠금 재질의를 복구 패스 하나의 공용 예산(100ms)으로 묶었다(`provider_login_process::settling`).
+  - `recover_run_holds`는 첫 훑기를 기다리지 않고 한다(`without_settling`). 바쁜 잠금만 모아 같은 예산 안에서 함께 다시 묻는다.
+  - 복구 요청·`release_bound_fence`는 run 잠금과 로그인 잠금 전체가 한 패스다.
+  - 패스 밖의 단독 판단(시험이 직접 부르는 복구, 소유자 정리의 잠금 읽기)은 자기 100ms를 쓴다. 즉시 바쁨으로 돌리면 시험이 같은 fork 복사 현상에 흔들렸다(`explicit_recovery_requires_closed_owner_and_valid_termination_record`, 로컬 1회).
+  - 시험 `a_recovery_pass_waits_once_however_many_runs_are_live`: 살아 있는 실행 6개에서 한 패스가 100~300ms다(예전 방식은 600ms 이상). 바깥 패스 안 두 번 호출도 300ms 미만이다.
+- **I3 diff 스모크**: `tests/m5-diff-followup-probe.cjs`가 Monaco가 실제로 그린 것을 본다.
+  - 나란히: `side-by-side` 클래스, 두 영역 각 200px 초과(실측 409/410).
+  - 한 화면: 클래스 없음, 원본 영역이 수정 영역의 1/4 미만(실측 39/780).
+  - 두 경우 모두: 원본 쪽 본문 `original`만, 수정 쪽 `edited in snapshot`+`original`, 추가 줄 표시(`.line-insert`/`.char-insert`) 있음.
+  - 표 대체 경로의 줄 단위 후속 요청은 렌더러 스모크가 다시 본다: 첫 줄 버튼 → 초안에 `검토할 변경 위치: <경로> — 이전 1줄`, 초안 복원.
+- **M1**: 잠금 시험은 고정 50ms 대신 자식이 부모의 신호를 받아야 exec한다. 큰 줄 시험은 고정 350/500ms 대신 첫 부분을 다 읽은 뒤 파일 신호로 나머지를 쓰게 하고, 실패가 자리 대기 한도를 채운 뒤인지 확인한다.
+- **M2**: `docs/procedures/m5-performance.md`의 project-ui 스모크 설명을 합치기 흐름으로 고쳤다. `ELSECREW_SMOKE_APPLY`로 복원을 주장하지 않는다.
+- **검증**: `cargo test --workspace` 1,338 통과·실패 0(1,162초), 영향 모듈(`provider_login_io`·`provider_login_process`·`provider_login_manager`·`a_sign_in_hold`) 3회 연속 74/74, `npm test` 1044/1044, 렌더러 마운트 스모크 69/69(표 경로 줄 단위 후속 요청 포함), 네이티브 기본·합치기+다시 불러오기 PASS(나란히 409/410, 한 화면 39/780). 최종 HEAD의 CI 결과는 PR #24 댓글.
+
+### 2026-11-27 · by Claude Opus 5.5 (claude-opus-5-5) — ADE 안정화 B: 불안정 시험 원인 수정·오래된 설치 응답·네이티브 스모크 L1·sidecar CI (`orca/ade-stab-b`, 기준 feature/ade 5012329e, PR #24)
+조정자 과제(안정화 B). 같은 시기 안정화 A가 엔진 실행 시작 구조를 바꾼다. 이 PR은 `orchestration_dispatch.rs`의 **시험 모듈**만 건드렸다(겹치면 그쪽 시험 두 곳).
+
+- **불안정 시험 원인과 수정**(재사용할 함정은 핵심 결정·발견 "시험 안정성 함정")
+  - `a_sign_in_hold_*`(재번호·삭제 뒤 해제·스스로 끝난 실행·앱 시작 해제): 복구 판단이 잠금 파일을 연 순간 다른 스레드가 `pre_exec`로 자식을 띄우면 자식이 exec 전까지 flock을 쥔다. 다음 판단이 `providerBusy`(실행 잠금은 건너뛰고 `idle`)로 읽었다. 3스레드 fork 폭주와 함께 3/3 재현. 수정: `lock_exclusive`가 바쁘면 100ms 다시 묻는다(`lock_exclusive_settled`). 시험 `a_lock_copied_into_a_starting_child_is_not_a_live_owner`. 수정 뒤 fork 폭주 속 5/5 통과.
+  - `claude_project_consent_auto_approves_and_still_rejects_outside_files`: durable `auto-read`가 공유 명령 사례 약 80건을 실제 승인 경로로 보내 유휴 단독으로도 13.3초(승인당 약 130ms). 멈춤이 아니라 느림. 기한을 "이벤트 없이 15초 + 전체 180초"로.
+  - `a_session_waiting_too_long_for_a_slot_fails_alone`(제품 결함): 짧은 읽기로 120KiB가 남으면 다음 64KiB 읽기가 150KiB 줄을 자리 없이 끝냈다. 자리 없는 세션 읽기는 128KiB 경계에서 멈춘다. 시험 `a_line_that_crosses_the_bound_in_one_read_still_needs_a_slot`(수정을 빼면 실패 확인).
+  - `an_app_closed_mid_run_reopens_with_the_work_kept_and_the_task_usable`: "엔진이 죽은 뒤 살아 있음" 전제를 drop 뒤에 확인했다(fake 런처는 SIGPIPE로 곧 끝남). drop 직전에 확인.
+  - 렌더러 마운트 스모크(CI run 45854467204 "send after the first-task yes"): 권한을 읽기 전 비활성 체크박스를 눌렀다. 활성화를 기다린다.
+  - 미리보기 UI 스모크의 일시 실패는 이번 반복에서 재현되지 않았다(3/3 PASS). 기록상 원인을 특정한 증거는 렌더러 마운트 스모크 쪽뿐이다.
+- **잔여 결함**
+  - PR #14 재확인 메모: 다른 계획 ID의 `start`는 대기 계획과 화면 상태를 건드리지 않고 거절(`ConsentStore::accept` → `Err(None)`). main은 대화상자 응답 뒤 계획을 다시 읽어 바뀌었으면 시작하지 않는다. 시험: Rust `an_answer_for_an_older_plan_leaves_the_new_plan_waiting`·`a_start_for_an_older_plan_keeps_the_plan_awaiting_consent`, 보안 하네스 "a yes in a box opened for one plan never starts the plan that replaced it".
+  - 네이티브 스모크 L1: architecture "네이티브 기본 흐름". 화면 클릭 합치기는 fixture 엔진이 V3 역할을 못 저장해 bridge 요청으로 확인한다(남은 일).
+- **CI**: `sidecar (macos, storage-a|storage-b|chat|rest)` 4묶음, rest 묶음에서 네이티브·다중 프로젝트 스모크. 첫 CI에서 찾은 것:
+  - Rust 1.100(러너)은 시험 실행 파일을 `<profile>/build/<패키지>/<해시>/out`에 둔다. `<profile>/deps`를 가정한 sidecar 실행 파일 찾기가 깨져 chat·rest 90건 실패. 조상 폴더를 거슬러 찾게 고침(`chat/test_binary.rs`, 배치 시험 포함).
+  - 러너의 정식 Xcode: 작업 sandbox는 `Contents/Developer`만 읽게 해 `/usr/bin/git` 셰임의 xcodebuild가 `SharedFrameworks`를 못 읽는다(`git_works_read_only_inside_a_task_worktree_sandbox`). **정식 Xcode를 고른 사용자의 남은 결함**(sandbox 경계 변경이라 별도 작업·독립 검토 필요). CI는 Command Line Tools로 돈다.
+  - 러너가 영어라 화면도 영어: 네이티브 스모크에 `--lang=ko`.
+- **발견(별도 작업 후보)**: 공급자가 연결되지 않은 채 새 작업을 보내면 총괄 시작이 거절되고 작업이 "준비 중 · 0분째"로 남는다(채팅 상태는 draft). 저장 직후 변경 행을 누르면 변경 요약 새로 읽기와 겹쳐 diff 열기가 한 번 무시될 수 있다(스모크는 다시 누름).
+- **검증**
+  - `cargo test --workspace` 연속 5회(5b789e96 Rust 코드, 4스레드): 매회 1,336 통과·실패 0, 982~1,483초. 같은 시기 다른 워커의 cargo와 겹치지 않게 기다린 뒤 돌렸다. 수정 전 같은 조건 1회차에서 새 불안정 2건(큰 줄 자리·엔진 drop 뒤 전제)이 드러나 위처럼 고쳤다.
+  - `npm test` 1044/1044(커밋마다 다시), `pnpm build`, 보안 하네스 27/27.
+  - 스모크 각 3회 PASS: 렌더러 마운트(`pnpm m5:test:editor` 69/69), 미리보기 UI(`node scripts/m5-preview-ui-run.mjs`), 네이티브 프로젝트(기본·합치기+다시 불러오기·`ELSECREW_SMOKE_PROJECTS=1`), 다중 프로젝트. 그 뒤 바꾼 언어·좁은 화면 처리는 기본·합치기(`ELSECREW_SMOKE_NARROW=1` 포함)·다중 프로젝트 각 1회 PASS.
+  - CI(600a9dd8): test macOS·Windows, website, GitGuardian, sidecar storage-a 8분 41초·storage-b 10분 47초·chat 12분 26초·rest 11분 47초(네이티브·다중 프로젝트 스모크 포함) 모두 통과.
+- **다음 할 일**: Codex 검토 대응. 정식 Xcode 사용자의 sandbox 안 `/usr/bin/git`(별도 작업, 독립 검토). 화면 클릭 합치기 스모크를 위한 V3 역할 fixture 엔진. 공급자 미연결 새 작업의 "준비 중" 고착 확인.
+
 ### 2026-11-27 · by Claude Opus 5.5 (claude-opus-5-5) — PR #22 재검토(B1~B4 부분 해소·동시 쓰기) 반영 (`orca/ade-preview-build`)
 재검토 `~/Documents/elsecrew-ade-preview-build-2026-11-27/REVIEW-pr22-2.md`(대상 dd63472a). 현행 설명은 architecture "빌드해서 보기"를 고쳤다.
 

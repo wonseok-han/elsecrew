@@ -404,11 +404,11 @@ R3C-S3의 `storage/reopen/semantic.rs`는 live/frozen payload와 projects/chats/
   - Codex는 실행마다 `-c projects={"<작업 공간>"={trust_level="untrusted"}}`를 보낸다.
   - Codex MCP: `-c mcp_servers={}`는 사용자 테이블에 **병합될 뿐 끄지 못한다**(2026-12-04 codex-cli 0.173 실측). 그래서 관측 exchange가 `config/read`에서 받은 서버 이름마다 `thread/start`의 `config.mcp_servers.<이름>.enabled=false`를 보낸다. 이름을 읽을 수 없는 테이블(65개 이상·제어 문자)이면 실행을 시작하지 않는다.
   - 오프라인 실측(임시 HOME·가짜 키·로컬 가짜 API): Claude 2.1.335는 사용자·작업 공간 `CLAUDE.md`, 사용자 hook, 사용자 MCP 모두 들어가지 않았다. Codex 0.173은 위 조치 뒤 사용자 MCP가 실행되지 않았고, 작업 공간 `AGENTS.md`도 들어가지 않았다.
-  - **남은 차이**: 사용자 `~/.codex/AGENTS.md`는 Codex 요청 지시문에 들어간다. `project_doc_max_bytes=0`·`features.agents_md=false`·`instructions=""`로 끌 수 없었고, 로그인 폴더를 함께 쓰는 한 끌 방법이 없다. 오너 결정이 필요하다.
+  - **남은 차이(수용, 오너 결정 D1-B, 2026-12-08)**: 사용자 `~/.codex/AGENTS.md`는 Codex 요청 지시문에 들어간다. `project_doc_max_bytes=0`·`features.agents_md=false`·`instructions=""`로 끌 수 없었고, 로그인 폴더를 함께 쓰는 한 끌 방법이 없다. 그대로 수용하고, 설정 → 에이전트 → "사용하는 프로그램" 아래에 안내 문구(`m5.cliPaths.codexInstructions`)를 보여 준다.
 - **보내는 권한은 유지, 받는 보고는 관측만**
   - Codex의 이름 있는 권한 정책(`[permissions.<이름>]`)과 `config/read` 비교를 제거했다.
   - 대신 실행마다 내장 `sandbox_mode=workspace-write`를 `-c`와 `thread/start`로 보낸다. 쓰기 가능 경로는 작업 공간뿐이고(`writable_roots=[]`, TMPDIR·`/tmp` 제외), `.git`은 읽기 전용, `network_access=false`다. `codex sandbox`로 같은 설정을 실측했을 때 작업 공간 쓰기만 되고 `.git`·바깥·`~/.codex` 쓰기와 네트워크는 막혔다.
-  - 내장 sandbox는 디스크 읽기를 막지 않는다. 옛 이름 정책은 읽기 범위도 좁혔으므로 이 부분은 후퇴다.
+  - 내장 sandbox는 디스크 읽기를 막지 않는다. 옛 이름 정책은 읽기 범위도 좁혔으므로 이 부분은 후퇴다. 오너 결정 D2(2026-12-08)로 1단계에서 수용했다(쓰기·`.git`·네트워크 차단은 유지). `-c` 인자로 읽기를 좁히는 방법은 2단계에서 재검토한다.
   - 받는 보고의 처리:
     - Claude init: `type`·`subtype`·`session_id`만 확인한다(`claude_init::observe_native`). 나머지 차이와 플러그인 목록(`cc-plugin-verbs@builtin` 등)은 `observedBuiltinPlugins`·`differences`에 기록만 한다.
     - Claude control의 모르는 필드는 무시하고, 형식이 틀린 모델 항목은 걸러 낸다.
