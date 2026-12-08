@@ -201,13 +201,8 @@ fn run_probe(installed: bool, rejected: bool, vendor_sandbox: bool) {
     let mut process = LoginProcess::reserve(&profile).unwrap();
     let launch = if installed {
         use crate::provider_executable::PinnedExecutable;
-        let cli = PinnedExecutable::open_codex_signed(Path::new("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"), false).unwrap();
-        let helper = PinnedExecutable::open_codex_signed(
-            Path::new(
-                "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex-code-mode-host",
-            ),
-            true,
-        )
+        let cli = PinnedExecutable::open_located(Path::new("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")).unwrap();
+        let helper = PinnedExecutable::open_located(Path::new("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex-code-mode-host"))
         .unwrap();
         process.launch_with_barrier(
             || {

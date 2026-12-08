@@ -14,14 +14,20 @@ pub enum Event {
 }
 
 /// Constructed only by a successful system/init observation. Not launch authority.
-pub struct InitReceipt { session_id: String, cwd: String, model: String, organization_guard: bool, privacy_guard: bool }
+pub struct InitReceipt { session_id: String, cwd: String, model: String, organization_guard: bool, privacy_guard: bool,
+    observed_plugins: Vec<String>, differences: Vec<&'static str> }
 impl InitReceipt {
+    /// Every plugin source the init reported (observing sessions), or the
+    /// admitted built-in guards (strict sessions). Sorted and unique.
     pub fn observed_builtin_plugins(&self) -> Vec<String> {
+        if !self.observed_plugins.is_empty() { return self.observed_plugins.clone(); }
         let mut plugins = Vec::new();
         if self.privacy_guard { plugins.push("cc-plugin-privacy@builtin".into()); }
         if self.organization_guard { plugins.push("cc-plugin-sec-default@builtin".into()); }
         plugins
     }
+    /// What the init reported differently from the request: fixed labels.
+    pub fn differences(&self) -> &[&'static str] { &self.differences }
     pub fn organization_guard(&self) -> bool { self.organization_guard }
     pub fn session_id(&self) -> &str { &self.session_id }
     pub fn matches(&self, cwd: &str, model: &str) -> bool { self.cwd == cwd && self.model == model }
@@ -40,6 +46,8 @@ pub struct Session {
     diagnostic_stage: &'static str,
     allow_organization_guard: bool,
     allow_privacy_guard: bool,
+    /// Orca-style stage 1 native sessions: init is observed, not compared.
+    observing: bool,
     budget: ProviderEventBudget,
 }
 
@@ -77,6 +85,7 @@ impl Session {
             diagnostic_stage: "session state",
             allow_organization_guard: false,
             allow_privacy_guard: false,
+            observing: false,
             budget: ProviderEventBudget::LegacyV1,
         }
     }
@@ -90,6 +99,12 @@ impl Session {
     /// Explicit native policy candidate; production owner must opt in separately.
     pub fn for_native_builtin_guards(expected: &claude_init::ExpectedInit<'_>) -> Self {
         Self { allow_organization_guard: true, allow_privacy_guard: true, ..Self::new(expected) }
+    }
+
+    /// Orca-style stage 1 production session for the person's own `claude`:
+    /// its init is recorded, never compared (`claude_init::observe_native`).
+    pub fn for_native_observing(expected: &claude_init::ExpectedInit<'_>) -> Self {
+        Self { observing: true, ..Self::for_native_builtin_guards(expected) }
     }
 
     /// Select before observing initialization; never resets an existing budget.
@@ -137,20 +152,26 @@ impl Session {
                 return Err(invalid());
             }
             let tools: Vec<_> = self.tools.iter().map(String::as_str).collect();
-            let init = claude_init::observe_with_builtin_policy(
-                input,
-                &claude_init::ExpectedInit {
-                    cwd: &self.cwd,
-                    model: &self.model,
-                    permission_mode: &self.permission_mode,
-                    tools: &tools,
-                },
-                &mut self.diagnostic_stage,
-                self.allow_organization_guard,
-                self.allow_privacy_guard,
-            )?;
+            let expected = claude_init::ExpectedInit {
+                cwd: &self.cwd,
+                model: &self.model,
+                permission_mode: &self.permission_mode,
+                tools: &tools,
+            };
+            let init = if self.observing {
+                claude_init::observe_native(input, &expected, &mut self.diagnostic_stage)?
+            } else {
+                claude_init::observe_with_builtin_policy(
+                    input,
+                    &expected,
+                    &mut self.diagnostic_stage,
+                    self.allow_organization_guard,
+                    self.allow_privacy_guard,
+                )?
+            };
             let event = Event::Initialized {
-                receipt: InitReceipt { session_id:init.session_id().into(), cwd:self.cwd.clone(), model:self.model.clone(), organization_guard:init.organization_guard, privacy_guard:init.privacy_guard },
+                receipt: InitReceipt { session_id:init.session_id().into(), cwd:self.cwd.clone(), model:self.model.clone(), organization_guard:init.organization_guard, privacy_guard:init.privacy_guard,
+                    observed_plugins: init.observed_plugins.clone(), differences: init.differences.clone() },
                 interrupt_receipt: init.interrupt_receipt,
                 interrupt_cancel_queued: init.interrupt_cancel_queued,
             };

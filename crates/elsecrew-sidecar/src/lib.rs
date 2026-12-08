@@ -16,10 +16,12 @@ mod project;
 #[cfg(windows)]
 mod git_preparation;
 mod process_spawn;
+#[cfg(unix)]
+mod cli_locator;
+#[cfg(all(test, target_os = "macos"))]
+mod stage1_offline_probe;
 #[cfg(target_os = "macos")]
 mod provider_claude_login;
-#[cfg(target_os = "macos")]
-mod provider_claude_refresh;
 #[cfg(target_os = "macos")]
 mod provider_claude_profile;
 #[cfg(unix)]
@@ -1159,6 +1161,9 @@ impl Sidecar {
         }
         let from_seal = storage.opened_from_seal();
         let mut projects = ProjectManager::new(&database_path)?;
+        // The CLI paths pinned in Settings (Orca-style stage 1).
+        #[cfg(unix)]
+        projects.apply_cli_paths();
         admission_not_cancelled(cancellation)?;
         storage.recover_unclean_shutdown()?;
         let g5 = chat::G5Manager::default();
@@ -1646,6 +1651,28 @@ impl Sidecar {
                         self.projects.provider_connections()
                     };
                     connections.map(|connections| project::ProjectAction {result:serde_json::json!({"schemaVersion":1,"action":action,"connections":connections}),..Default::default()})
+                }
+                #[cfg(unix)]
+                Some(action @ ("getCliPaths" | "setCliPath")) => {
+                    // Orca-style stage 1: the person's own `claude` and
+                    // `codex`, where they were found or pinned, and their
+                    // version. Nothing here reads a sign-in.
+                    let saved = if action == "setCliPath" {
+                        let params = require_exact_params(&request.params, &["action", "runtime", "path"]).map_err(invalid_params)?;
+                        let path = match &params["path"] {
+                            Value::Null => None,
+                            Value::String(path) => Some(path.as_str()),
+                            _ => return Err(invalid_params("invalid cli path".into())),
+                        };
+                        self.projects.set_cli_path(param_string(params, "runtime").map_err(invalid_params)?, path)
+                    } else {
+                        require_exact_params(&request.params, &["action"]).map_err(invalid_params)?;
+                        self.projects.cli_paths()
+                    };
+                    saved.map(|_| project::ProjectAction { result: serde_json::json!({"schemaVersion":1,"action":action,"cli":{
+                        "codex": cli_locator::describe(cli_locator::Cli::Codex),
+                        "claude-code": cli_locator::describe(cli_locator::Cli::Claude),
+                    }}), ..Default::default() })
                 }
                 Some(action @ ("getRunLimits" | "setRunLimit")) => {
                     // How many runs of a provider may work at once (ADE multi-project P3′).
@@ -2598,6 +2625,13 @@ impl Sidecar {
         } else { request.params["runtime"].as_str().unwrap_or_default().to_owned() };
         let connections = self.projects.provider_connections().map_err(|_| SidecarError::new("providerDisconnected","connection settings unavailable"))?;
         if connections[&runtime] != true { return Err(SidecarError::new("providerDisconnected","connect the provider in settings before using it")); }
+        // Orca-style stage 1: the person's own CLI must be found (login PATH
+        // or the path pinned in Settings). Being signed in is checked by the
+        // start's own preflight (`claude auth status`, Codex `account/read`).
+        #[cfg(all(unix, not(test)))]
+        if let Some(cli) = cli_locator::Cli::from_runtime(&runtime) {
+            cli_locator::locate(cli)?;
+        }
         Ok(())
     }
 

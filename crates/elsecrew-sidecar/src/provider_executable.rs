@@ -1,5 +1,5 @@
-//! Backend-authenticated executable bytes and path identity. Release pins and
-//! publisher signatures are distinct admission mechanisms; runtime bytes stay bound.
+//! Executable bytes and path identity, bound from the start check to the
+//! launch. Since Orca-style stage 1 no publisher signature is checked.
 use crate::{provider_profile::open_absolute_directory, SidecarError};
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{File, MetadataExt, OpenOptions, OpenOptionsExt};
@@ -73,22 +73,22 @@ impl PinnedExecutable {
         )
     }
 
-    #[cfg(target_os = "macos")]
-    pub(crate) fn open_codex_signed(path: &Path, helper: bool) -> Result<Self, SidecarError> {
-        let requirement = if helper {
-            "=anchor apple generic and certificate leaf[subject.OU] = \"2DC432GLL2\" and identifier \"codex-code-mode-host\""
-        } else {
-            "=anchor apple generic and certificate leaf[subject.OU] = \"2DC432GLL2\" and identifier \"codex\""
-        };
-        Self::open_authenticated(path, |path| verify_signature(path, requirement))
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(crate) fn open_claude_signed(path: &Path) -> Result<Self, SidecarError> {
-        Self::open_authenticated(path, |path| {
-            verify_signature(path,
-            "=anchor apple generic and certificate leaf[subject.OU] = \"Q6L2SF6YDW\" and identifier \"com.anthropic.claude-code\"")
-        })
+    /// Orca-style stage 1: a CLI the person installed themselves, found on
+    /// their login PATH or pinned in Settings. No publisher signature is
+    /// required; links are resolved to the real file, and its bytes, identity
+    /// and ancestors stay bound from here to the launch as before.
+    pub(crate) fn open_located(path: &Path) -> Result<Self, SidecarError> {
+        let path = std::fs::canonicalize(path).map_err(|_| SidecarError::new(
+            "providerExecutableMissing", "provider executable is unavailable"))?;
+        #[cfg(any(test, target_os = "macos"))]
+        {
+            Self::open_authenticated(&path, |_| Ok(()))
+        }
+        #[cfg(not(any(test, target_os = "macos")))]
+        {
+            let digest = hash(&open_file(&path)?)?;
+            Self::open(&path, digest)
+        }
     }
 
     /// Unrelated writes in a shared ancestor (a home folder) can disturb the
@@ -242,47 +242,6 @@ fn signature_stamp(meta: &cap_std::fs::Metadata) -> SignatureStamp {
         meta.ctime(),
         meta.ctime_nsec(),
     )
-}
-
-#[cfg(target_os = "macos")]
-fn verify_signature(path: &Path, requirement: &str) -> Result<(), SidecarError> {
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-    // Publisher and identifiers were verified on the previously trusted release.
-    // Neither values nor requirement expressions come from renderer/candidate data.
-    let mut child = Command::new("/usr/bin/codesign")
-        .args([
-            "--verify",
-            "--strict",
-            "--all-architectures",
-            "-R",
-            requirement,
-        ])
-        .arg(path)
-        .env_clear()
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| failure())?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                return if status.success() {
-                    Ok(())
-                } else {
-                    Err(failure())
-                }
-            }
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(failure());
-            }
-        }
-    }
 }
 
 fn open_file(path: &Path) -> Result<File, SidecarError> {
@@ -446,32 +405,17 @@ mod tests {
         std::fs::set_permissions(&nested, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn unsigned_file_cannot_pass_codex_publisher_verification() {
+    fn located_pins_resolve_links_and_bind_bytes_without_a_signature() {
         let temp = tempfile::tempdir().unwrap();
-        let file = candidate(&temp.path().canonicalize().unwrap());
-        assert!(PinnedExecutable::open_codex_signed(&file, false).is_err());
-        assert!(PinnedExecutable::open_codex_signed(&file, true).is_err());
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    #[ignore = "read-only installed publisher-signature verification; never executes provider"]
-    fn installed_codex_pair_passes_publisher_verification_without_release_pins() {
-        let root = Path::new("/Applications/ChatGPT.app/Contents/Resources");
-        let cli = root.join("codex-cli/CodexCLI.app/Contents/MacOS/codex");
-        let host = root.join("codex-cli/bin/codex-code-mode-host");
-        PinnedExecutable::open_codex_signed(&cli, false)
-            .unwrap()
-            .revalidate()
-            .unwrap();
-        PinnedExecutable::open_codex_signed(&host, true)
-            .unwrap()
-            .revalidate()
-            .unwrap();
-        assert!(PinnedExecutable::open_codex_signed(&host, false).is_err());
-        assert!(PinnedExecutable::open_codex_signed(Path::new("/usr/bin/true"), false).is_err());
+        let root = temp.path().canonicalize().unwrap();
+        let file = candidate(&root);
+        symlink(&file, root.join("link")).unwrap();
+        let pin = PinnedExecutable::open_located(&root.join("link")).unwrap();
+        assert_eq!(pin.revalidate().unwrap(), file.as_path());
+        std::fs::write(&file, b"changed bytes").unwrap();
+        assert!(pin.revalidate().is_err());
+        assert_eq!(PinnedExecutable::open_located(&root.join("gone")).err().unwrap().kind(), "providerExecutableMissing");
     }
 
     /// ADE stabilization A: a signed pin is checked against the stamp its

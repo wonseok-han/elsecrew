@@ -21,6 +21,8 @@ pub(crate) use write_scope::WriteScope;
 #[cfg(test)]
 pub(crate) use write_scope::path_within as write_scope_path_within;
 mod app_run_limits;
+#[cfg(unix)]
+mod app_cli_paths;
 mod empty_project;
 mod git_worktree;
 mod git_merge;

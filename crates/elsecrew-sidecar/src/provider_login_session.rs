@@ -55,9 +55,8 @@ impl<'a> LoginSession<'a> {
         check_only: bool,
     ) -> Result<Self, SidecarError> {
         let home = profile.revalidate()?;
-        let (mut flow, request) =
-            LoginConnection::begin(home.to_str().ok_or_else(failure)?).map_err(|_| failure())?;
-        flow.require_startup_isolation().map_err(|_| failure())?;
+        let _ = &home;
+        let (flow, request) = LoginConnection::begin_observing().map_err(|_| failure())?;
         let mut session = Self {
             // Reading the account beside runs takes a run hold of its own, as
             // the Claude check does; signing in holds the profile alone
@@ -247,8 +246,6 @@ mod tests {
 IFS= read -r line; case "$line" in *'"method":"initialize"'*) ;; *) exit 2;; esac
 printf '%s\n' "$1"
 IFS= read -r line; test "$line" = '{"method":"initialized","params":{}}' || exit 3
-IFS= read -r line; case "$line" in *'"method":"config/read"'*) ;; *) exit 6;; esac
-printf '%s\n' "$3"
 IFS= read -r line; case "$line" in *'"method":"account/login/start"'*) ;; *) exit 4;; esac
 printf '%s\n' '{"id":2,"result":{"type":"chatgpt","loginId":"attempt","authUrl":"https://auth.openai.com/authorize?state=SECRET"}}'
 printf '%s\n' '{"method":"account/updated","params":{"authMode":"chatgpt","planType":"plus"}}'
@@ -282,7 +279,7 @@ exec /bin/sleep 30
             let reply =
                 serde_json::json!({"id":3,"result":{"account":account,"requiresOpenaiAuth":true}})
                     .to_string();
-            let script = "IFS= read -r line; printf '%s\\n' \"$1\"; IFS= read -r line; IFS= read -r line; case \"$line\" in *'\"method\":\"config/read\"'*) ;; *) exit 6;; esac; printf '%s\\n' \"$3\"; IFS= read -r line; test \"$line\" = '{\"id\":3,\"method\":\"account/read\",\"params\":{\"refreshToken\":false}}' || exit 2; printf '%s\\n' \"$2\"; IFS= read -r hold; exec /bin/sleep 30";
+            let script = "IFS= read -r line; printf '%s\\n' \"$1\"; IFS= read -r line; IFS= read -r line; test \"$line\" = '{\"id\":3,\"method\":\"account/read\",\"params\":{\"refreshToken\":false}}' || exit 2; printf '%s\\n' \"$2\"; IFS= read -r hold; exec /bin/sleep 30";
             let mut session = LoginSession::begin_with_barrier(
                 &binding,
                 || {
@@ -330,7 +327,7 @@ exec /bin/sleep 30
         let holds = || crate::provider_login_process::run_hold_names(&directory, "codex").unwrap().len();
         let init = serde_json::json!({"id":1,"result":{"userAgent":"test","codexHome":home,"platformFamily":"unix","platformOs":"macos"}}).to_string();
         let reply = serde_json::json!({"id":3,"result":{"account":{"type":"chatgpt","email":"synthetic"},"requiresOpenaiAuth":true}}).to_string();
-        let script = "IFS= read -r line; printf '%s\\n' \"$1\"; IFS= read -r line; IFS= read -r line; printf '%s\\n' \"$3\"; IFS= read -r line; printf '%s\\n' \"$2\"; IFS= read -r hold; exec /bin/sleep 30";
+        let script = "IFS= read -r line; printf '%s\\n' \"$1\"; IFS= read -r line; IFS= read -r line; printf '%s\\n' \"$2\"; IFS= read -r hold; exec /bin/sleep 30";
         // A run works.
         let mut run = LoginProcess::reserve_codex_owned(profile(&temp)).unwrap();
         let mut session = LoginSession::begin_with_barrier(
@@ -416,25 +413,24 @@ exec /bin/sleep 30
     }
 
     #[test]
-    fn browser_success_cannot_replace_account_verification() {
+    fn any_signed_in_account_counts_after_the_browser() {
         let temp = tempfile::tempdir().unwrap();
         let binding = profile(&temp);
         let home = binding.revalidate().unwrap();
         let mut session =
             LoginSession::start(&binding, || peer(home.to_str().unwrap(), "apiKey")).unwrap();
+        // Orca-style stage 1: the person's own Codex sign-in, whichever kind,
+        // is theirs; the browser step alone still never counts.
         let limit = Instant::now() + Duration::from_secs(3);
         loop {
             assert!(Instant::now() < limit);
-            match session.advance(&AtomicBool::new(false)) {
-                Err(error) => {
-                    assert!(!format!("{error:?}").contains("PRIVATE"));
-                    break;
-                }
-                Ok(LoginProgress::CredentialsObserved) => panic!("wrong account accepted"),
+            match session.advance(&AtomicBool::new(false)).unwrap() {
+                LoginProgress::CredentialsObserved => break,
+                LoginProgress::Canceled | LoginProgress::CredentialsAbsent => panic!(),
                 _ => std::thread::sleep(Duration::from_millis(5)),
             }
         }
-        assert_eq!(session.flow.state(), ConnectionState::Failed);
+        assert!(session.closed);
     }
 
     #[test]

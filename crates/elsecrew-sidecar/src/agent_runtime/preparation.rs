@@ -33,8 +33,8 @@ pub(crate) struct PreparedCodexLaunch {
 impl PreparedCodexLaunch {
     pub(crate) fn build(executable: std::path::PathBuf, helper: std::path::PathBuf) -> Result<Self, SidecarError> {
         let pins = (
-            crate::provider_executable::PinnedExecutable::open_codex_signed(&executable, false)?,
-            crate::provider_executable::PinnedExecutable::open_codex_signed(&helper, true)?,
+            crate::provider_executable::PinnedExecutable::open_located(&executable)?,
+            crate::provider_executable::PinnedExecutable::open_located(&helper)?,
         );
         Ok(Self { executable, helper, pins })
     }
@@ -803,25 +803,15 @@ impl RunReservation {
         }]).map_err(|_| failure())?;
         let workspace =
             crate::provider_preflight_session::TextWorkspace::new(projects, storage, &address)?;
-        let mut flow = if process.uses_named_scope() {
-            if !process.matches_named_scope(workspace.cwd(), permission) {
-                return Err(failure());
-            }
-            PreflightExchange::with_named_permission(
-                &expected,
-                home.to_str().ok_or_else(failure)?,
-                workspace.cwd(),
-                permission,
-            )
-        } else {
-            PreflightExchange::with_permission(
-                &expected,
-                home.to_str().ok_or_else(failure)?,
-                permission,
-            )
+        // Orca-style stage 1: a product launch (named scope) starts a thread
+        // only in its own scope; what Codex reports back is observed, not
+        // compared. Internal offline/proxied candidates carry no named scope.
+        if process.uses_named_scope() && !process.matches_named_scope(workspace.cwd(), permission) {
+            return Err(failure());
         }
-        .map_err(|_| failure())?;
-        flow.require_startup_isolation(workspace.cwd()).map_err(|_| failure())?;
+        let _ = &home;
+        let flow = PreflightExchange::observing(&expected, workspace.cwd(), permission)
+            .map_err(|_| failure())?;
         if !process.retains_run_fence() {
             process.retain_fence_until_terminal()?;
         }

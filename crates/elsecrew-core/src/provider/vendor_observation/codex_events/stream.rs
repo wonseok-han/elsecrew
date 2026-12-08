@@ -794,9 +794,9 @@ impl TurnStream {
             | "item/reasoning/summaryPartAdded" => "reasoning",
             "item/commandExecution/outputDelta" => "commandExecution",
             "item/fileChange/outputDelta" => "fileChange",
-            // A turn lifecycle notification this client does not know could be
-            // how the turn ends; ignoring it could wait forever, so it fails.
-            method if method.starts_with("turn/") => return Err(invalid()),
+            // Orca-style stage 1: a turn note this client does not know is
+            // observed, not fatal; the turn still ends only on turn/completed
+            // or when the process exits.
             // Other notifications this client does not use are ignored, never fatal.
             _ => return Ok(Observed::Private),
         };
@@ -1627,9 +1627,11 @@ mod tests {
         stream.observe(&item("item/started", "commandExecution")).unwrap();
         refused(stream.observe(&BoundedObservation::new(unknown.to_string().into_bytes()).unwrap()).unwrap());
         assert!(stream.observe(&approval(10)).is_err());
-        // An unknown turn lifecycle notification could end the turn: it fails.
+        // An unknown turn note is observed, not fatal (Orca-style stage 1).
         let mut stream = started();
-        assert!(stream.observe(&frame("turn/future", json!({"threadId":"t","turnId":"r"}))).is_err());
+        stream.observe(&frame("turn/future", json!({"threadId":"t","turnId":"r"}))).unwrap();
+        stream.observe(&turn("turn/completed", "completed")).unwrap();
+        assert_eq!(stream.finish().unwrap(), TurnOutcome::Completed);
         let mut stream = started();
         refused(stream.observe(&approval(12)).unwrap());
         stream.observe(&turn("turn/completed", "completed")).unwrap();

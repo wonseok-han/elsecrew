@@ -17,6 +17,12 @@ pub struct InitObservation {
     session_id: String,
     pub organization_guard: bool,
     pub privacy_guard: bool,
+    /// Observing native sessions only: every registered plugin source the
+    /// init reported (sorted, unique, bounded), recorded, never refused.
+    pub observed_plugins: Vec<String>,
+    /// Observing native sessions only: fixed labels of what differed from
+    /// the request (model, tools, mcp, ...). Recorded, never refused.
+    pub differences: Vec<&'static str>,
     pub interrupt_receipt: bool,
     pub interrupt_cancel_queued: bool,
 }
@@ -199,6 +205,8 @@ pub(super) fn observe_with_builtin_policy(
         session_id: wire.session_id,
         organization_guard,
         privacy_guard,
+        observed_plugins: Vec::new(),
+        differences: Vec::new(),
         interrupt_receipt: wire
             .capabilities
             .iter()
@@ -207,6 +215,71 @@ pub(super) fn observe_with_builtin_policy(
             .capabilities
             .iter()
             .any(|c| c == "interrupt_cancel_queued_v1"),
+    })
+}
+
+/// Orca-style stage 1 (2026-12-04): the person's own `claude` reports its
+/// init, and the app records it instead of comparing it. Only an init that
+/// cannot be read as a system/init with a session id stops the run; a
+/// different model name, tool list, plugin (a new built-in such as
+/// `cc-plugin-verbs@builtin`), MCP server, skill or agent is recorded as a
+/// fixed difference label. The app's own tool and permission checks still
+/// decide every tool request after this.
+pub(super) fn observe_native(
+    input: &BoundedObservation,
+    expected: &ExpectedInit<'_>,
+    stage: &mut &'static str,
+) -> Result<InitObservation, ProviderError> {
+    use serde_json::Value;
+    *stage = "init shape";
+    let wire: Value = serde_json::from_slice(&input.bytes).map_err(|_| invalid())?;
+    let text = |key: &str| wire.get(key).and_then(Value::as_str);
+    *stage = "init identity";
+    let session_id = text("session_id").filter(|id| name(id)).ok_or_else(invalid)?;
+    if text("type") != Some("system") || text("subtype") != Some("init") {
+        return Err(invalid());
+    }
+    let mut differences = Vec::new();
+    // A list a newer Claude reshapes is a recorded difference, never a refusal.
+    let list = |key: &str, differences: &mut Vec<&'static str>, label: &'static str| -> Vec<Value> {
+        match wire.get(key) {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(items)) => items.clone(),
+            Some(_) => { differences.push(label); Vec::new() }
+        }
+    };
+    if text("cwd") != Some(expected.cwd) { differences.push("cwd"); }
+    if text("model") != Some(expected.model) { differences.push("model"); }
+    if text("permissionMode") != Some(expected.permission_mode) { differences.push("permission"); }
+    let tools = list("tools", &mut differences, "tools");
+    let tools: BTreeSet<_> = tools.iter().filter_map(Value::as_str).collect();
+    if tools != expected.tools.iter().copied().collect::<BTreeSet<_>>() { differences.push("tools"); }
+    if !list("mcp_servers", &mut differences, "mcp").is_empty() { differences.push("mcp"); }
+    if !list("skills", &mut differences, "skills").is_empty() { differences.push("skills"); }
+    if !list("agents", &mut differences, "agents").is_empty() { differences.push("agents"); }
+    if !list("plugin_errors", &mut differences, "plugin errors").is_empty() { differences.push("plugin errors"); }
+    let mut plugins = BTreeSet::new();
+    for value in list("plugins", &mut differences, "plugins") {
+        match value["source"].as_str().or(value["name"].as_str()).or(value.as_str()) {
+            Some(source) if name(source) => { plugins.insert(source.to_owned()); }
+            _ => differences.push("plugin unnamed"),
+        }
+    }
+    let organization_guard = plugins.contains("cc-plugin-sec-default@builtin");
+    let privacy_guard = plugins.contains("cc-plugin-privacy@builtin");
+    let capabilities = list("capabilities", &mut differences, "capabilities");
+    let capability = |wanted: &str| capabilities.iter().any(|value| value.as_str() == Some(wanted));
+    differences.sort_unstable();
+    differences.dedup();
+    *stage = "init observed";
+    Ok(InitObservation {
+        session_id: session_id.to_owned(),
+        organization_guard,
+        privacy_guard,
+        observed_plugins: plugins.into_iter().take(32).collect(),
+        differences,
+        interrupt_receipt: capability("interrupt_receipt_v1"),
+        interrupt_cancel_queued: capability("interrupt_cancel_queued_v1"),
     })
 }
 
@@ -392,5 +465,33 @@ mod tests {
         let mut wire = init();
         wire.as_object_mut().unwrap().remove("mcp_servers");
         assert!(observe(&input(&wire), &expected()).is_err());
+    }
+
+    /// Orca-style stage 1: a Claude update's new built-in plugin, new init
+    /// fields and reshaped lists run and are recorded; only an init that is
+    /// not one stops the run.
+    #[test]
+    fn observing_native_init_records_new_plugins_and_fields_and_refuses_only_non_inits() {
+        let mut wire = init();
+        wire["plugins"] = json!([
+            {"name":"cc-plugin-verbs","path":"builtin","source":"cc-plugin-verbs@builtin","added":true},
+            {"name":"cc-plugin-sec-default","path":"builtin","source":"cc-plugin-sec-default@builtin"}
+        ]);
+        wire["model"] = json!("claude-opus-5-5[1m]");
+        wire["mcp_servers"] = json!([{"name":"x","status":"connected"}]);
+        wire["capabilities"] = json!({"new":"shape"});
+        wire["brand_new_field"] = json!({"x":1});
+        let mut stage = "";
+        let observed = observe_native(&input(&wire), &expected(), &mut stage).unwrap();
+        assert_eq!(observed.observed_plugins, vec!["cc-plugin-sec-default@builtin", "cc-plugin-verbs@builtin"]);
+        assert!(observed.organization_guard);
+        assert_eq!(observed.differences, vec!["capabilities", "mcp", "model"]);
+        assert_eq!(stage, "init observed");
+        for (key, value) in [("type", json!("assistant")), ("subtype", json!("other")), ("session_id", json!("")), ("session_id", json!(null))] {
+            let mut wire = init();
+            wire[key] = value;
+            assert!(observe_native(&input(&wire), &expected(), &mut stage).is_err(), "{key}");
+        }
+        assert!(observe_native(&BoundedObservation::new(b"not json".to_vec()).unwrap(), &expected(), &mut stage).is_err());
     }
 }
