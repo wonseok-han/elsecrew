@@ -475,6 +475,7 @@ export const ko = {
   "m5.diff.empty": "표시할 텍스트 변경이 없어요.",
   "m5.cliPaths.title": "사용하는 프로그램",
   "m5.cliPaths.help": "터미널에서 쓰는 claude·codex를 그대로 찾아 써요. 다른 위치의 프로그램을 쓰려면 경로를 적고 ‘이 경로 사용’을 눌러 주세요.",
+  "m5.cliPaths.codexInstructions": "Codex는 터미널과 같은 로그인 폴더를 써요. 그래서 ~/.codex/AGENTS.md에 적어 둔 개인 지시도 여기서 하는 작업에 함께 반영돼요.",
   "m5.cliPaths.loading": "찾는 중…",
   "m5.cliPaths.found": "{path} · 버전 {version}",
   "m5.cliPaths.noVersion": "확인 안 됨",

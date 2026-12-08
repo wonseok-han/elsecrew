@@ -7,6 +7,9 @@ import { Setting, SettingsGroup } from "./settings-ui.tsx";
  * Orca-style stage 1: which `claude` and `codex` the app runs — the person's
  * own, found the way their terminal finds them, or a path they pin here —
  * with the version each one reports. Nothing here reads a sign-in.
+ * Codex shares the terminal's sign-in folder, so the person's own
+ * `~/.codex/AGENTS.md` reaches its instructions (owner decision D1-B); the
+ * screen says so instead of hiding it.
  */
 export function CliPathSettings({ open }: { open: boolean }) {
   const { t } = useI18n();
@@ -61,6 +64,7 @@ export function CliPathSettings({ open }: { open: boolean }) {
       {row("codex", "Codex")}
     </SettingsGroup>
     <p className="m5-settings-intro">{t("m5.cliPaths.help")}</p>
+    <p className="m5-settings-intro" data-testid="cli-paths-codex-instructions">{t("m5.cliPaths.codexInstructions")}</p>
     {failed && <p role="alert">{t("m5.cliPaths.failed")}</p>}
   </>;
 }

@@ -476,6 +476,7 @@ export const en: Record<MessageKey, string> = {
   "m5.diff.empty": "No text changes to display.",
   "m5.cliPaths.title": "Programs in use",
   "m5.cliPaths.help": "Elsecrew finds the claude and codex your terminal uses. To use one somewhere else, enter its path and choose ‘Use this path’.",
+  "m5.cliPaths.codexInstructions": "Codex shares its sign-in folder with your terminal, so any personal instructions in ~/.codex/AGENTS.md also apply to work done here.",
   "m5.cliPaths.loading": "Looking…",
   "m5.cliPaths.found": "{path} · version {version}",
   "m5.cliPaths.noVersion": "not checked",
