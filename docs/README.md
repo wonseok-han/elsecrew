@@ -21,6 +21,7 @@
 | **M5 나머지 화면 디자인 통일 계획** | [`proposals/m5-ade-screens-plan.md`](proposals/m5-ade-screens-plan.md) | 앱 전체 화면 57개 목록·어긋남, 앱 전체 규칙·토큰(다크/라이트)·컴포넌트, 목업 17화면, 작업 묶음 U0~U8. U0·U1 구현 뒤 현행 동작은 architecture "색·간격 토큰과 화면 밝기" 절 |
 | **M5 결과 미리보기 2단계(개발 서버)** | [`proposals/m5-preview-dev-server.md`](proposals/m5-preview-dev-server.md) | 관리되는 `npm run dev`: 포트 고르기·LISTEN 소유 확인·그 포트만 허용하는 미리보기 정책·HMR·수명·동의, 위협 표·독립 검토 지점, 3단계(에이전트 미리보기 도구) 연결; 1단계(빌드해서 보기) 현행은 architecture "빌드해서 보기" |
 | **M5 사용자 정의 팀 역할 계획** | [`proposals/m5-custom-roles-plan.md`](proposals/m5-custom-roles-plan.md) | 역할 동적화 조사·설계·구현 순서와 1차-가·1차-나와의 경계. R0·R1·R2·R4 구현 뒤 현행 동작은 architecture "팀 역할 편집" 절 |
+| **Orca식 단순 CLI 연동** | [`proposals/orca-style-cli-integration.md`](proposals/orca-style-cli-integration.md) | 사용자 설치 CLI·터미널 로그인 재사용·받는 보고는 관측만 하는 원칙과 단계(1~3), 경계 표·보안·결정(1A·2A·3A). 1단계 구현 뒤 현행 동작은 architecture "Orca식 1단계" 절; 2·3단계는 아직 제품 동작 아님 |
 | **CI 트리거 분리 설계** | [`proposals/CI-TRIGGER-DESIGN.md`](proposals/CI-TRIGGER-DESIGN.md) | 초안 PR·WIP push에서 전체 CI를 돌리지 않고 `CI gate (PR)`을 필수로 두는 안 비교·건너뛴 필수 체크 우회 방지·concurrency·적용/롤백·시험 계획과 결과. 2026-12-03 적용(Ruleset 2개, 운영 기준 §6-6). 현재 사실은 `history.md` 핵심 결정·발견 |
 
 > ⚠️ **`proposals/`는 구현된 것이 아니다.** 여기 있는 내용을 현재 동작으로 인용하지 말 것. 이 경계가 이 분류의 존재 이유다.

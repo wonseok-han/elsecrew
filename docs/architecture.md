@@ -113,9 +113,9 @@
 
 > **Codex 설정 구조 검사(2026-10-21, 활성화 승인 반영)**: 앱 전용 config.toml은 64KiB 이하 TOML로 읽고 `cli_auth_credentials_store=file`을 의미상 검증한다. 주석/공백 차이는 허용하고, 알 수 없는 설정·중복·잘못된 값은 거절한다. 사용자 승인으로 유효한 `projects` 신뢰 기록이 있다는 이유만의 프로필 입장 차단을 제거했다. 로그인·상태 조회·discovery·실제 실행과 버전 확인 launcher는 저장된 project 키 및 home/cwd 조상 경로를 invocation-only untrusted로 지정하고 hooks/apps/plugins를 끈다. native preflight는 플래그와 effective 설정 일치를 요구하며, 알려진 격리 경고는 config/read 응답 대기 중 1회만 보류해 실제 disabled project layer 경로·사유와 대조한다. 로그인/상태 확인도 계정 조회·OAuth 전에 cwd=home의 config/read(id60)를 거친다. 임시 프로필에서 로그인 설정 응답·버전 확인과 별도 첫 작업 요청 hook 격리 대조를 확인했다. 입장 변경 후 실제 계정 연결 성공·패키지 검증은 별도로 남는다. 설정 파일이나 인증을 자동 변경하지 않는다.
 
-> **Claude 내장 조직 guard(2026-10-19 승인·구현)**: native 소유 연결만 단일 `name=cc-plugin-sec-default`, `path=builtin`, `source=cc-plugin-sec-default@builtin` 등록을 허용한다. 나머지 필드·다른 항목·중복·혼합은 거절하며 generic/fixture 관측은 빈 목록 조건을 유지한다. 이는 서명 확인된 공급자 부모 신뢰 모델 안의 예외이지 등록 문자열 자체의 인증이 아니다. guard를 비활성화하지 않으며 도구/MCP/cwd/권한·종료·원본 보호 조건은 유지한다. 같은 init receipt에서 확인한 guard 존재는 phased session의 `observedBuiltinPlugins`에 기록하며 기존 필드 없는 원장은 빈 목록으로 읽는다. 1cb7843 패키지의 승인된 Claude opus 단독 시험에서 `ELSECREW_SMOKE_OK` 응답·성공·종료 확인 UI와 임시 원본 불변을 확인했다(run `agent_run_8af93d90879f487590f772883880d706`). 원시 init 전체 형태를 별도 추출한 증거는 아니며 도구 쓰기/승인/중단/복구 전체 성공으로 확대하지 않는다.
+> **(2026-12-04 Orca식 1단계로 대체됨 — 현행은 아래 [Orca식 1단계](#orca식-1단계--사용자-cli와-로그인-재사용-2026-12-04) 절)** **Claude 내장 조직 guard(2026-10-19 승인·구현)**: native 소유 연결만 단일 `name=cc-plugin-sec-default`, `path=builtin`, `source=cc-plugin-sec-default@builtin` 등록을 허용한다. 나머지 필드·다른 항목·중복·혼합은 거절하며 generic/fixture 관측은 빈 목록 조건을 유지한다. 이는 서명 확인된 공급자 부모 신뢰 모델 안의 예외이지 등록 문자열 자체의 인증이 아니다. guard를 비활성화하지 않으며 도구/MCP/cwd/권한·종료·원본 보호 조건은 유지한다. 같은 init receipt에서 확인한 guard 존재는 phased session의 `observedBuiltinPlugins`에 기록하며 기존 필드 없는 원장은 빈 목록으로 읽는다. 1cb7843 패키지의 승인된 Claude opus 단독 시험에서 `ELSECREW_SMOKE_OK` 응답·성공·종료 확인 UI와 임시 원본 불변을 확인했다(run `agent_run_8af93d90879f487590f772883880d706`). 원시 init 전체 형태를 별도 추출한 증거는 아니며 도구 쓰기/승인/중단/복구 전체 성공으로 확대하지 않는다.
 
-> **Claude 내장 privacy 호환(2026-11-11 승인·구현)**: 위 sec-default 단독 정책을 확장해 서명된 native 공급자 소유 경로에서 정확한 `name=cc-plugin-privacy`, `path=builtin`, `source=cc-plugin-privacy@builtin` 단독 또는 sec-default와의 조합을 허용한다. 두 종류 각각 최대1개이며 다른 필드·경로·항목·중복은 거절한다. generic 관측은 여전히 빈 목록만 허용한다. 실제 receipt의 관측 목록을 정렬해 원장에 기록하며 모듈을 비활성화하거나 실행 권한을 추가하지 않는다. 기존 cwd·모델·도구·MCP·권한·종료·원본 보호는 유지한다. 설치·실제 팀 성공은 최신 작업 기록을 따른다.
+> **(2026-12-04 Orca식 1단계로 대체됨 — 현행은 아래 [Orca식 1단계](#orca식-1단계--사용자-cli와-로그인-재사용-2026-12-04) 절)** **Claude 내장 privacy 호환(2026-11-11 승인·구현)**: 위 sec-default 단독 정책을 확장해 서명된 native 공급자 소유 경로에서 정확한 `name=cc-plugin-privacy`, `path=builtin`, `source=cc-plugin-privacy@builtin` 단독 또는 sec-default와의 조합을 허용한다. 두 종류 각각 최대1개이며 다른 필드·경로·항목·중복은 거절한다. generic 관측은 여전히 빈 목록만 허용한다. 실제 receipt의 관측 목록을 정렬해 원장에 기록하며 모듈을 비활성화하거나 실행 권한을 추가하지 않는다. 기존 cwd·모델·도구·MCP·권한·종료·원본 보호는 유지한다. 설치·실제 팀 성공은 최신 작업 기록을 따른다.
 
 > **세션 연결 진단(2026-10-19 소스 구현)**: 실패한 Codex·Claude 실행의 정보 영역에서 이번 앱 세션의 알려진 연결 실패 단계명을 조회한다. 별도 입력 없는 `m5:session-diagnostics:v1`은 현재 main frame/origin만 허용하며, main이 sidecar의 bounded stderr tail에서 정확한 허용 목록과 일치하는 단계명만 최대32개 반환한다. 원문·인증정보·경로는 반환하지 않으며 실행 ID 결속·재시작 영속성·원인 확정·합격 증거가 아니다. 알 수 없는 출력/빈 목록은 정상으로 판정하지 않는다. 이 조회는 에이전트 재실행·원본 쓰기·복구 상태 변경을 하지 않는다. 기존 배포 패키지에는 재빌드 전까지 적용되지 않는다.
 > **실패 단계 보존(2026-10-30 소스 구현)**: Codex item/started의 거절 위치는 shape·identity·순서·예산·미지원 타입의18개 고정 구분으로 진단하며 원문/임의 타입명은 노출하지 않는다. Electron은 같은 허용 목록의 완료된 stderr 줄만 분류하여 `app.getPath("logs")/last-provider-checkpoints.json` 한 파일에 마지막 비어 있지 않은 snapshot을 비동기로 원자 교체한다. 진행 중 쓰기1건과 최신 대기1건만 유지하며 앱 종료는 저장 완료를 기다리지 않으므로 급작스러운 종료 시 마지막 진단은 유실될 수 있다. 공급자별 최대32개 고정 단계명·포착 시각·로컬 앱 세션 UUID만 저장한다. 원문/대화/인증/경로/실행 ID는 저장하지 않으며 과거 snapshot을 현재 세션 IPC 응답에 섞지 않는다. 빈 새 세션은 이전 증거를 지우지 않고, 저장 오류는 실행/종료 판정에 영향을 주지 않는다. 기존 로그 폴더 symlink는 거절하며 동일 사용자 권한의 악의적 경로 교체 경쟁까지 방어하는 계약은 아니다. 이 파일은 진단용이며 원인 확정이나 실행/복구 권한의 증거가 아니다. 7db00dd macOS 패키지에서 실제 Codex 실패 시 고정 단계 저장과 정상 종료 후 보존을 확인했다. 단계명만으로 상세 원인이나 에이전트 성공을 판단하지 않는다.
@@ -147,9 +147,9 @@
 
 > Claude native 실행: 저장된 채팅 역할로 조회/시작 공급자를 선택하고, `Admission`이 작업 사본·앱 프로필·원본 디렉터리 신원과 요청 모델/추론/권한을 재대조한다. 목표 전송 전에 `claude.stream.v2` preflight를 저장하고 실제 system/init 검증 후 여섯 관측(model/cwd/permission/tools/mcp/plugins)과 running을 원자 저장한다. 종료/복구에서도 이 결속을 검증한다. 파일·검색 대상과 셸 sandbox 해제 요청을 검사하되 공식 CLI 보호를 신뢰하며 관측 불가능한 관리 설정/정책 reload 불변성을 증명했다고 주장하지 않는다. capability는 선택 역할의 시작 시도 자격이며 모델 사용권·실행 성공 증거가 아니다. macOS 연결 후 실제 공급자/UI 및 최종 누적 검증은 별도다.
 
-> Claude 로그인 업데이트 호환: macOS native 설치의 `~/.local/bin/claude` 링크 내용을 no-follow 부모 capability로 읽고, 고정 `~/.local/share/claude/versions/<숫자 X.Y.Z>` 또는 이에 해당하는 `../share/claude/versions/<숫자 X.Y.Z>`만 선택한다. 런처 자체를 실행하거나 PATH/임의 최신 파일로 fallback하지 않는다. 선택한 실파일은 Apple anchor + Anthropic TeamIdentifier `Q6L2SF6YDW` + `com.anthropic.claude-code` 서명과 기존 파일/상위 경로 stamp로 검증한다. 기존 버전/SHA 목록은 제거했고 auth·profile·코드 입력·종료 경계는 유지한다. native 설치 외 npm/Homebrew·custom launcher 지원은 이 경로의 범위가 아니다. [공식 설치/업데이트 문서](https://code.claude.com/docs/en/setup#auto-updates)의 런처 구조와 현재 설치2.1.285의 읽기 전용 선택/서명 검사를 확인했으며 실제 계정 로그인 회귀는 별도다.
+> **(2026-12-04 Orca식 1단계로 대체됨 — 현행은 아래 [Orca식 1단계](#orca식-1단계--사용자-cli와-로그인-재사용-2026-12-04) 절)** Claude 로그인 업데이트 호환: macOS native 설치의 `~/.local/bin/claude` 링크 내용을 no-follow 부모 capability로 읽고, 고정 `~/.local/share/claude/versions/<숫자 X.Y.Z>` 또는 이에 해당하는 `../share/claude/versions/<숫자 X.Y.Z>`만 선택한다. 런처 자체를 실행하거나 PATH/임의 최신 파일로 fallback하지 않는다. 선택한 실파일은 Apple anchor + Anthropic TeamIdentifier `Q6L2SF6YDW` + `com.anthropic.claude-code` 서명과 기존 파일/상위 경로 stamp로 검증한다. 기존 버전/SHA 목록은 제거했고 auth·profile·코드 입력·종료 경계는 유지한다. native 설치 외 npm/Homebrew·custom launcher 지원은 이 경로의 범위가 아니다. [공식 설치/업데이트 문서](https://code.claude.com/docs/en/setup#auto-updates)의 런처 구조와 현재 설치2.1.285의 읽기 전용 선택/서명 검사를 확인했으며 실제 계정 로그인 회귀는 별도다.
 
-> Codex 로그인 업데이트 호환: macOS 로그인·설치 진단은 고정 bundle 후보의 native CLI/helper를 Apple 서명 anchor + OpenAI TeamIdentifier `2DC432GLL2` + 각각 `codex`/`codex-code-mode-host` identifier로 검증한다. 버전별 파일 SHA 허용 목록은 이 경로에서 제거했다. 검증 시점 bytes의 SHA는 실행 중 교체 감지에만 사용하며 기존 로그인 응답·URL·profile·종료 검증을 유지한다. 진단은 공급자를 실행하지 않지만 고정 `/usr/bin/codesign` 검증 프로세스는 실행한다. Claude와 실제 모델 실행의 기존 admission은 별도이며, 업데이트 전후 실제 계정 인증 회귀까지 입증한 것은 아니다. 아래 과거 pinned 로그인 설명은 이 Codex 경로에 한해 갱신한다.
+> **(2026-12-04 Orca식 1단계로 대체됨 — 현행은 아래 [Orca식 1단계](#orca식-1단계--사용자-cli와-로그인-재사용-2026-12-04) 절)** Codex 로그인 업데이트 호환: macOS 로그인·설치 진단은 고정 bundle 후보의 native CLI/helper를 Apple 서명 anchor + OpenAI TeamIdentifier `2DC432GLL2` + 각각 `codex`/`codex-code-mode-host` identifier로 검증한다. 버전별 파일 SHA 허용 목록은 이 경로에서 제거했다. 검증 시점 bytes의 SHA는 실행 중 교체 감지에만 사용하며 기존 로그인 응답·URL·profile·종료 검증을 유지한다. 진단은 공급자를 실행하지 않지만 고정 `/usr/bin/codesign` 검증 프로세스는 실행한다. Claude와 실제 모델 실행의 기존 admission은 별도이며, 업데이트 전후 실제 계정 인증 회귀까지 입증한 것은 아니다. 아래 과거 pinned 로그인 설명은 이 Codex 경로에 한해 갱신한다.
 
 > 내부 반영 백업 용량 제한: `application-backups-v1`의 모든 일반 파일(고아·abandoned 포함)을 합산해 기본 5GiB 내에서만 새 archive를 작성한다. 동일 directory inode의 비차단 flock을 census부터 작성/실패 정리까지 유지해 협력하는 작성자를 직렬화하며 남은 용량을 매 write에 적용한다. 기존 복원 파일은 자동 삭제하지 않는다. 링크·특수 객체는 따라가지 않고 거절한다. 이 경계는 내부 준비 경로이며 제품 원본 writer/복원 UI, 사용자 용량 변경·명시 정리 UI는 아직 없다. 준비 중 용량 부족도 기존 preparing 복구 상태를 유지할 수 있고 원본에는 쓰지 않는다.
 
@@ -379,6 +379,45 @@ R3C-S3의 `storage/reopen/semantic.rs`는 live/frozen payload와 projects/chats/
 
 전체 native 장시간 실행, 실제 화면 자원 예산, 기존 DB 이관과 최종 안전 검토를 마쳐야 제품 활성화를 판단할 수 있다. 최신 시험 결과와 남은 게이트는 `history.md`가 기준이다.
 
+### Orca식 1단계 — 사용자 CLI와 로그인 재사용 (2026-12-04)
+
+오너 결정 1A·2A·3A(`docs/proposals/orca-style-cli-integration.md`)의 1단계 구현이다. 브랜치 `orca/ade-orca-style-stage1`에 있으며, 실제 계정 확인은 아직 하지 않았다. 아래 내용은 이 브랜치의 현행 동작이다. 위 절들과 충돌하면 이 절이 우선한다.
+
+- **CLI 찾기** (`crates/elsecrew-sidecar/src/cli_locator.rs`)
+  - 사용자의 `$SHELL -ilc`로 로그인 PATH를 한 번 읽는다. 5초 안에 응답이 없으면 고정 기본 PATH를 쓰고, 어느 쪽이든 `~/.local/bin`을 뒤에 붙인다.
+  - 그 PATH에서 `claude`·`codex`를 찾는다. 찾지 못하면 ChatGPT/Codex 앱 번들의 codex, `~/.local/bin/<이름>` 순으로 대체 후보를 본다.
+  - 설정 → 에이전트 → "사용하는 프로그램"에서 경로를 고정할 수 있다. 고정값은 `application-settings-v1/cli-paths.json`에 저장되며, 고정하면 그 파일만 쓴다.
+  - 화면에는 경로와 `--version` 첫 줄을 보여 준다.
+  - codesign·TeamIdentifier·버전 목록 검증은 삭제했다. 고른 실파일의 bytes 결속(`PinnedExecutable::open_located`, 실행 중 교체 감지)만 남는다.
+  - Codex helper는 옆에 `codex-code-mode-host`가 있으면 그것을, 없으면 CLI 자신을 쓴다.
+- **로그인 재사용**
+  - 앱은 `CLAUDE_CONFIG_DIR`·`CODEX_HOME`을 더 이상 지정하지 않는다. HOME은 사용자 홈이므로 CLI는 터미널과 같은 로그인을 쓴다.
+  - 앱 코드는 키체인·토큰·인증 파일을 읽거나 갱신하지 않는다. `provider_claude_refresh.rs`와 Claude 사용량 조회는 삭제했다.
+  - 로그인 확인 방식:
+    - Claude: `claude auth status --json`의 로그인 여부만 본다. 설정 폴더·로그인 방식 비교는 제거했다.
+    - Codex: app-server의 `account/read`가 객체를 돌려주는지만 본다.
+  - 연결 gate는 "CLI를 찾음 + 로그인됨 + 사용자의 앱 연결 켬"이다.
+  - 앱에서 로그아웃하면 터미널 로그인도 함께 풀린다.
+- **개인 설정 차단(2A)**
+  - Claude는 기존 실행 인자 그대로다: `--setting-sources ""`·빈 `--mcp-config`·`--strict-mcp-config`·도구 목록 고정·권한 hook.
+  - Claude는 여기에 더해 사용자 `~/.claude`·`~/.codex`를 Read/Edit 거부 목록과 sandbox denyRead/denyWrite에 넣는다.
+  - Codex는 실행마다 `-c projects={"<작업 공간>"={trust_level="untrusted"}}`를 보낸다.
+  - Codex MCP: `-c mcp_servers={}`는 사용자 테이블에 **병합될 뿐 끄지 못한다**(2026-12-04 codex-cli 0.173 실측). 그래서 관측 exchange가 `config/read`에서 받은 서버 이름마다 `thread/start`의 `config.mcp_servers.<이름>.enabled=false`를 보낸다. 이름을 읽을 수 없는 테이블(65개 이상·제어 문자)이면 실행을 시작하지 않는다.
+  - 오프라인 실측(임시 HOME·가짜 키·로컬 가짜 API): Claude 2.1.335는 사용자·작업 공간 `CLAUDE.md`, 사용자 hook, 사용자 MCP 모두 들어가지 않았다. Codex 0.173은 위 조치 뒤 사용자 MCP가 실행되지 않았고, 작업 공간 `AGENTS.md`도 들어가지 않았다.
+  - **남은 차이**: 사용자 `~/.codex/AGENTS.md`는 Codex 요청 지시문에 들어간다. `project_doc_max_bytes=0`·`features.agents_md=false`·`instructions=""`로 끌 수 없었고, 로그인 폴더를 함께 쓰는 한 끌 방법이 없다. 오너 결정이 필요하다.
+- **보내는 권한은 유지, 받는 보고는 관측만**
+  - Codex의 이름 있는 권한 정책(`[permissions.<이름>]`)과 `config/read` 비교를 제거했다.
+  - 대신 실행마다 내장 `sandbox_mode=workspace-write`를 `-c`와 `thread/start`로 보낸다. 쓰기 가능 경로는 작업 공간뿐이고(`writable_roots=[]`, TMPDIR·`/tmp` 제외), `.git`은 읽기 전용, `network_access=false`다. `codex sandbox`로 같은 설정을 실측했을 때 작업 공간 쓰기만 되고 `.git`·바깥·`~/.codex` 쓰기와 네트워크는 막혔다.
+  - 내장 sandbox는 디스크 읽기를 막지 않는다. 옛 이름 정책은 읽기 범위도 좁혔으므로 이 부분은 후퇴다.
+  - 받는 보고의 처리:
+    - Claude init: `type`·`subtype`·`session_id`만 확인한다(`claude_init::observe_native`). 나머지 차이와 플러그인 목록(`cc-plugin-verbs@builtin` 등)은 `observedBuiltinPlugins`·`differences`에 기록만 한다.
+    - Claude control의 모르는 필드는 무시하고, 형식이 틀린 모델 항목은 걸러 낸다.
+    - Codex 알림 중 모르는 것, `model/rerouted`, 모르는 `turn/*`는 실행을 멈추지 않는다.
+  - 실행을 멈추는 것은 프로세스 종료, 해석할 수 없는 프로토콜, 사용자 취소뿐이다.
+- **유지**
+  - 앱 승인 카드(1A), 작업 공간 격리, diff·복원, 팀 위임, 앱 커밋.
+  - 옛 앱 전용 프로필 폴더(`claude-profile-v1`·`codex-profile-v1`)는 임시 폴더와 실행 잠금 용도로만 남는다. 그 안의 로그인과 키체인 항목은 자동으로 지우지 않는다(3A). 수동 정리 버튼은 2단계에서 만든다.
+
 ## 3. 미해결 사항
 
 - **승인 직전 경계 후보**: 예약 owner의 `verify_approval_boundary`가 취소·현재 불변 role/input·writer 소유권·snapshot/파일 분리·exact 격리 launch scope·앱 profile·프로세스 관측 원장을 함께 검사한다. 파일 분리 스캔을 Git 검증보다 먼저 수행한다. TextSession의 AcceptOnce 제안은 이 callback을 거쳐야 하며 이후 전송마다 재검증하도록 묶었다. 일반 text-only 경로는 거절한다. Core의 실제 AcceptOnce 직렬화는 아직 차단되어 있어 이 전제 연결을 허용 기능 완료로 보지 않는다.
@@ -399,9 +438,9 @@ R3C-S3의 `storage/reopen/semantic.rs`는 live/frozen payload와 projects/chats/
 
 - **제품 로그인 연결(macOS)**: `provider_login_manager.rs` → 고정 `provider.login` → Electron main/preload → 작업대의 Codex·Claude Code 버튼을 연결한다. provider별 manager/attempt/취소를 분리하며 provider 생략은 기존 Codex 요청과 호환된다. start/check/status/cancel과 Claude 전용 submitCode만 허용하고 모델 호출은 하지 않는다. main만 provider와 일치하는 공식 HTTPS URL을 열며 renderer/영속 기록에는 URL·계정·토큰을 전달하지 않는다. `pnpm m5:dev`는 실제 debug sidecar를 사용한다. Windows는 미연결이며 이번 두-provider 변경의 독립 안전 검토는 아직 대기다.
 - **Claude 수동 연결 코드**: waiting 화면의 비밀번호형 입력창에서 브라우저 반환 코드 전체를 입력한다. 고정 submitCode 요청은 현재 살아 있는 Claude attempt에만 한 번 허용하고 verifying으로 전환한다. 제한된 문자/4096바이트 검증 후 같은 worker의 stdin에 줄바꿈과 함께 전달한다. 코드가 포함된 요청·출력은 로그/DB/상태 응답에 남기지 않는다. 취소·새 시도·완료·종료 준비에서 대기 코드를 비우고, 제출 후 30초 내 CLI 종료 및 fresh auth status와 process cleanup을 확인해야 connected다. 2026-09-15 사용자가 실제 연결 성공을 보고했다. 2026-09-28 새 앱 실행에서 재로그인 없는 복원을 직접 확인했으며 독립 안전 검토는 남는다.
-- **Codex 전용 환경·복원**: `provider_profile.rs`의 private profile을 HOME/CODEX_HOME으로 전달하고 상속 환경을 비운다. 서명 확인 및 SHA-256 pin으로 대조한 Codex 0.153.4, 0.154.0-alpha.6.2, 0.158.0-alpha.2.1의 exact CLI/host 쌍만 실행한다. 최신 번들은 Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex와 codex-cli/bin/codex-code-mode-host를 직접 선택하며 bin/codex shell wrapper는 실행하지 않는다. 쌍 혼합·후보 해시 자동 신뢰는 거절하고 실행 파일 변경/부재는 별도 오류로 표시한다. 원래 터미널 인증은 읽거나 복사하지 않는다. 고정 config/auth 외에 관측한 skills/tmp/.tmp, installation_id 및 고정 SQLite 이름만 소유권/종류/권한 검사 후 허용한다. 앱 진입의 check는 initialize→initialized→account/read(refreshToken:false)→cleanup만 수행하며 OAuth를 시작하지 않는다. 명시적 null 계정은 check에서만 미연결이고 브라우저 인증 후에는 실패다. 2026-09-28 최신 native pair로 실제 앱 재시작 후 재로그인 없이 연결 복원을 확인했다. 향후 미검증 업데이트는 여전히 차단한다.
+- **(2026-12-04 Orca식 1단계로 대체됨 — 현행은 아래 [Orca식 1단계](#orca식-1단계--사용자-cli와-로그인-재사용-2026-12-04) 절)** **Codex 전용 환경·복원**: `provider_profile.rs`의 private profile을 HOME/CODEX_HOME으로 전달하고 상속 환경을 비운다. 서명 확인 및 SHA-256 pin으로 대조한 Codex 0.153.4, 0.154.0-alpha.6.2, 0.158.0-alpha.2.1의 exact CLI/host 쌍만 실행한다. 최신 번들은 Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex와 codex-cli/bin/codex-code-mode-host를 직접 선택하며 bin/codex shell wrapper는 실행하지 않는다. 쌍 혼합·후보 해시 자동 신뢰는 거절하고 실행 파일 변경/부재는 별도 오류로 표시한다. 원래 터미널 인증은 읽거나 복사하지 않는다. 고정 config/auth 외에 관측한 skills/tmp/.tmp, installation_id 및 고정 SQLite 이름만 소유권/종류/권한 검사 후 허용한다. 앱 진입의 check는 initialize→initialized→account/read(refreshToken:false)→cleanup만 수행하며 OAuth를 시작하지 않는다. 명시적 null 계정은 check에서만 미연결이고 브라우저 인증 후에는 실패다. 2026-09-28 최신 native pair로 실제 앱 재시작 후 재로그인 없이 연결 복원을 확인했다. 향후 미검증 업데이트는 여전히 차단한다.
 - **로그인 중 종료**: Electron quit coordinator는 로그인 blocker만 남으면 최대 40회, 250ms 간격으로 종료 준비를 다시 요청한다. 두 provider cleanup과 sidecar의 clean 판정 전에는 종료하지 않는다. 다른 blocker·오류·예산 소진은 fail-closed이며 잠금을 자동 해제하거나 강제 종료하지 않는다.
-- **Claude 전용 환경·상태**: `provider_claude_profile.rs`가 `claude-profile-v1`의 신원을 보존하고 `forceLoginMethod:claudeai` 설정을 대조한다. `provider_claude_login.rs`는 strict 서명 검증한 2.1.270/2.1.275의 고정 설치 버전 파일과 SHA-256을 대조해 `auth login --claudeai`/`auth status --json`만 실행한다. HOME은 기본 키체인 탐색을 위해 OS 사용자 경로를 유지하고 CLAUDE_CONFIG_DIR·cwd·tmp는 앱 전용 폴더로 고정한다. 나머지 상속 환경·자동 업데이트·불필요 통신·CLI 브라우저 실행을 제한한다. 공식 [인증 저장 규칙](https://code.claude.com/docs/en/authentication#credential-management)에 따라 별도 config 폴더는 Keychain 항목도 분리한다. 앱이 키체인이나 인증 파일 내용을 직접 읽거나 복사하지 않는다. 로그인 안내 stderr는 bounded 임시 pipe로 합치며 실제 2.1.270에서 관측한 `https://claude.com/cai/oauth/authorize`와 기존 `https://claude.ai/oauth/authorize` 경로만 main에 전달한다. CLI 종료 후 새 status의 종료 코드·claude.ai 인증 종류·firstParty·configDirectory와 cleanup을 확인해야 연결됨을 표시한다. 잘못된 HOME으로 기본 키체인을 못 찾던 문제를 수정했고 새 환경의 실제 상태 조회는 미연결로 정상 처리됐다. 2026-09-15 사용자가 Claude 인증 완료를 보고했으며 2026-09-28 2.1.275에서 재시작 복원을 직접 확인했다. [공식 CLI 명령](https://code.claude.com/docs/en/cli-reference).
+- **(2026-12-04 Orca식 1단계로 대체됨 — 현행은 아래 [Orca식 1단계](#orca식-1단계--사용자-cli와-로그인-재사용-2026-12-04) 절)** **Claude 전용 환경·상태**: `provider_claude_profile.rs`가 `claude-profile-v1`의 신원을 보존하고 `forceLoginMethod:claudeai` 설정을 대조한다. `provider_claude_login.rs`는 strict 서명 검증한 2.1.270/2.1.275의 고정 설치 버전 파일과 SHA-256을 대조해 `auth login --claudeai`/`auth status --json`만 실행한다. HOME은 기본 키체인 탐색을 위해 OS 사용자 경로를 유지하고 CLAUDE_CONFIG_DIR·cwd·tmp는 앱 전용 폴더로 고정한다. 나머지 상속 환경·자동 업데이트·불필요 통신·CLI 브라우저 실행을 제한한다. 공식 [인증 저장 규칙](https://code.claude.com/docs/en/authentication#credential-management)에 따라 별도 config 폴더는 Keychain 항목도 분리한다. 앱이 키체인이나 인증 파일 내용을 직접 읽거나 복사하지 않는다. 로그인 안내 stderr는 bounded 임시 pipe로 합치며 실제 2.1.270에서 관측한 `https://claude.com/cai/oauth/authorize`와 기존 `https://claude.ai/oauth/authorize` 경로만 main에 전달한다. CLI 종료 후 새 status의 종료 코드·claude.ai 인증 종류·firstParty·configDirectory와 cleanup을 확인해야 연결됨을 표시한다. 잘못된 HOME으로 기본 키체인을 못 찾던 문제를 수정했고 새 환경의 실제 상태 조회는 미연결로 정상 처리됐다. 2026-09-15 사용자가 Claude 인증 완료를 보고했으며 2026-09-28 2.1.275에서 재시작 복원을 직접 확인했다. [공식 CLI 명령](https://code.claude.com/docs/en/cli-reference).
 
 - **로그인 profile 신원 재검사**: `CodexProfileBinding::from_storage`는 열린 Storage에서 부모 경로를 받아 no-follow로 app-data/profile handle을 보존한다. 실행 전 현재 dev/ino·정책을 다시 대조하고 삭제된 config/폴더를 복구하지 않는다. 로그인 owner가 사용하지만 이후 동일 UID 경합까지 막는 원자적 실행 권위는 아니다.
 
@@ -513,12 +552,14 @@ renderer는 목록을 세션 내 최대60초 재사용하고 같은 공급자 �
 
 macOS 네이티브 폴더 선택은 비어 있는 폴더에 대해 별도 확인을 받는다. 이 확인은 main이 띄우는 네이티브 대화상자다(앱 화면으로 옮기지 않는다, PR #12 검토 B1). main이 확인한 디렉터리 신원을 sidecar가 다시 검증하고, 앱 준비 폴더 안에서 빈 로컬 Git commit을 만든 뒤 `.git`만 원래 빈 폴더에 배타 게시한다. 원격 저장소 생성이나 업로드는 없으며 이후 채팅은 기존 standalone snapshot을 사용한다. 비어 있지 않은 일반 폴더·최초 commit 없는 기존 저장소의 자동 변환과 Windows 초기화는 지원하지 않는다.
 
-카탈로그 전용 Codex 조회는 모델 호출 없이 `account/rateLimits/read`를 읽고 primary/secondary 기간·사용률·초기화 시각만 화면에 전달한다. 사용량은 표시 정보로 실행 권한을 만들지 않으며, 기존 프로세스 종료 확인 뒤에만 카탈로그와 함께 공개한다. 앱 세션 캐시는 조회 시각과 함께 표시하며 미지원/조회 실패는 잔여량0으로 대체하지 않는다. Claude 사용량 조회는 사용자 승인으로 앱 전용 로그인에서 Anthropic OAuth usage GET을 읽는다. macOS는 정확한 CLAUDE_CONFIG_DIR 기반 service와 앱 login의 정리된 환경에 대응하는 account=unknown만 조회하며 글로벌 기본 서비스는 사용하지 않는다. 해당 항목이 없을 때만 검증된 앱 전용 .credentials.json을 읽는다. 키체인 오류·시간 초과는 로그인 없음으로 오인하지 않는다. 인증정보 쓰기/갱신/로그/renderer 노출은 없고 표시값만60초 캐시한다. 사용량 상세는 sidebar reflow 없는 native top-layer popover이며 새로고침은 tooltip/aria-label이 있는 아이콘이다.
+**(2026-12-04 Orca식 1단계로 대체됨 — 현행은 아래 [Orca식 1단계](#orca식-1단계--사용자-cli와-로그인-재사용-2026-12-04) 절)** 카탈로그 전용 Codex 조회는 모델 호출 없이 `account/rateLimits/read`를 읽고 primary/secondary 기간·사용률·초기화 시각만 화면에 전달한다. 사용량은 표시 정보로 실행 권한을 만들지 않으며, 기존 프로세스 종료 확인 뒤에만 카탈로그와 함께 공개한다. 앱 세션 캐시는 조회 시각과 함께 표시하며 미지원/조회 실패는 잔여량0으로 대체하지 않는다. Claude 사용량 조회는 사용자 승인으로 앱 전용 로그인에서 Anthropic OAuth usage GET을 읽는다. macOS는 정확한 CLAUDE_CONFIG_DIR 기반 service와 앱 login의 정리된 환경에 대응하는 account=unknown만 조회하며 글로벌 기본 서비스는 사용하지 않는다. 해당 항목이 없을 때만 검증된 앱 전용 .credentials.json을 읽는다. 키체인 오류·시간 초과는 로그인 없음으로 오인하지 않는다. 인증정보 쓰기/갱신/로그/renderer 노출은 없고 표시값만60초 캐시한다. 사용량 상세는 sidebar reflow 없는 native top-layer popover이며 새로고침은 tooltip/aria-label이 있는 아이콘이다.
 
 ### 앱 사용 연결과 상태표시줄 (2026-11-11)
 앱 사용 동의는 로그인과 분리해 application-settings-v1/provider-connections.json에 공급자별 boolean으로 저장한다. 미설정은 연결 안 됨이며 명시 연결 뒤 로그인 상태를 확인한다. 해제는 인증정보를 보존하고 새 로그인 확인·모델 조회·실행·팀 위임·사용량 조회를 차단한다. 실행/로그인 진행 중 해제는 거절한다. 하단 상태표시줄은 양쪽 공급자의 기간별 사용률 또는 연결 상태를 표시하며 상세는 위쪽 top-layer 팝업으로 연다.
 
-### Claude 사용량 인증 갱신
+### Claude 사용량 인증 갱신 (2026-12-04 삭제 — Orca식 1단계)
+
+> 이 절의 OAuth 갱신(`provider_claude_refresh`)과 Claude 사용량 조회(`electron/claude-usage.ts`)는 2026-12-04 Orca식 1단계에서 코드째 삭제했다. 아래 내용은 당시 기록이다.
 macOS에서 사용량 조회가 만료된 access token을 발견하면 기존 Claude 연결 확인 경로가 모델 호출 없이 갱신한다. `provider_claude_refresh`는 앱 전용 Keychain service/account만 사용하고 login/run과 같은 pending fence로 직렬화한다. 고정 공식 OAuth endpoint에 저장된 scope로 요청하며 redirect·proxy를 사용하지 않는다. profile 신원과 기존 저장값을 재확인한 뒤 관련 없는 필드를 보존하고 ASCII로만 직렬화해(비ASCII는 `\uXXXX`) Keychain에 저장한다. 읽기와 쓰기 모두 `/usr/bin/security`를 거친다(쓰기는 `security -i`에 stdin으로 hex 값과 기존 레이블을 넘기며 argv에는 비밀이 없다). 항목의 허용 앱·partition이 `/usr/bin/security`·`apple-tool:`로 유지되어, 사이드카를 다시 빌드하거나 업데이트해도 Keychain이 다시 묻지 않는다. 직접(native) Keychain 호출은 쓰지 않는다. 한 줄 상한(4032자) 때문에 1400바이트 이상인 로그인은 서버에 요청하기 전에 갱신을 거절한다.
 Keychain 호출은 모두 30초 제한이 있는 자식 프로세스(코어 덤프 금지)이며, 제한·취소 때는 죽이고 거둔 뒤에야 예약을 푼다. 취소는 토큰 교환 전까지만 받는다. 교환 뒤에는 서버가 옛 토큰을 폐기했을 수 있어 새 값을 끝까지 저장한다. 쓰기 직전에 항목이 같은 항목(생성 시각)이고 같은 값인지 다시 확인해 아니면 쓰지 않고, 쓴 뒤(실패·중단 포함)에는 다시 읽어 새 값이 들어갔는지, 원래 값 그대로인지, 알 수 없는지를 구분한다. 한계: `security`는 조건부 갱신을 못 해(`-U`는 없으면 만든다) 확인과 쓰기 사이 몇 밀리초 동안의 외부 변경은 막지 못한다. 그 사이에 다른 프로그램이 쓴 더 새 로그인은 덮일 수 있고, 지워진 항목은 다시 만들어지며 이 경우는 생성 시각으로 감지해 "결과 확인 불가"로 보고한다. 이 범위 밖에서는 갱신 실패가 기존 값을 덮어쓰지 않으며, 사용량 조회는 갱신된 저장값을 다시 읽는다. 서버 회전 뒤 로컬 저장 실패는 재로그인이 필요할 수 있다. 기존 파일 기반 credential fallback의 자동 갱신은 지원하지 않는다.
 

@@ -2,6 +2,66 @@
 
 최신 macOS visible combined 측정(2026-11-10, HEAD1ebf8383)은 유휴441.58MiB만400MiB 기준을 초과했다. 최대746.36MiB·잔류증분33.34MiB·입력29.7ms·main/renderer long-task35.653/55ms는 이번 단회에서 기준 이내다. 진단 FAIL이며 전체G6/10회 반복 통과는 아니다. 시험 앱/임시 프로젝트는 정리했다. 유휴 예산은 사용자 승인으로512MiB로 변경했으며 과거 FAIL은 보존한다. Windows 후보076e23a0 추가CI 승인·실제 재검증 및 최종 통합·출시 검증이 남는다.
 
+### 2026-12-08 · by Claude Opus 5.5 (claude-opus-5-5) — Orca식 1단계 재개·마감 (`orca/ade-orca-style-stage1`)
+
+- 12-04 네트워크 오류(API ENOTFOUND)로 멈췄던 작업을 오너 지시로 재개했다. 미커밋 변경은 그대로 남아 있었고 버리지 않았다.
+- **최종 검증(같은 코드)**
+  - `cargo test --workspace`: core 280, protocol 75, sidecar 980(무시 48) 등 모두 PASS, 실패 0.
+  - `npm test`: 1076 PASS.
+  - `pnpm build`(tsc 포함): PASS.
+  - `git diff --check`: PASS.
+  - 오프라인 실기 결과는 아래 12-04 엔트리와 같다.
+- 엔진·화면·문서를 세 커밋으로 남겼다. push·PR·병합은 하지 않았다.
+- **오너 결정 대기**: 사용자 `~/.codex/AGENTS.md` 처리, Codex 읽기 범위 후퇴 수용 여부.
+
+### 2026-12-04 · by Claude Opus 5.5 (claude-opus-5-5) — Orca식 1단계 구현: 사용자 CLI·터미널 로그인 재사용, 받는 보고는 관측만 (`orca/ade-orca-style-stage1`, 기준 feature/ade 7fa5e764)
+
+- **결정·범위**
+  - 오너가 설계(ORCA-STYLE-DESIGN.md)와 결정 1A·2A·3A를 승인했다(e3225).
+  - 설계 문서는 `docs/proposals/orca-style-cli-integration.md`에 두고, 1단계 현행은 architecture "Orca식 1단계" 절에 적었다.
+  - 로컬 커밋만 했다. push·PR·병합은 하지 않았다.
+- **1a CLI 찾기**
+  - 새 `cli_locator.rs`가 로그인 셸 PATH나 설정의 고정 경로로 CLI를 찾는다.
+  - 설정 → 에이전트에 "사용하는 프로그램"(경로·버전)을 추가했다.
+  - codesign·버전 고정을 삭제하고 `PinnedExecutable::open_located`로 바꿨다.
+- **1b Claude**
+  - `CLAUDE_CONFIG_DIR`를 제거하고 `provider_claude_refresh.rs`(1038줄)를 삭제했다.
+  - 로그인 확인은 `auth status`의 로그인 여부만 본다.
+  - init·control·events는 관측만 한다. init은 `type`·`subtype`·세션 id만 확인하고, 플러그인과 차이는 기록한다.
+  - 사용자 `~/.claude`·`~/.codex`를 도구·sandbox deny에 추가했다.
+- **1c Codex**
+  - 이름 정책·`--strict-config`·`config/read` 비교를 제거했다.
+  - 실행마다 내장 workspace-write sandbox를 `-c`와 `thread/start`로 보낸다.
+  - 관측 exchange(`PreflightExchange::observing`)와 관측 로그인(`begin_observing`)을 쓰고, 모르는 알림은 무시한다.
+- **1d 연결·사용량**
+  - gate에 "CLI 찾음"을 추가했다.
+  - Claude 사용량 조회(키체인 OAuth)와 그 IPC·화면을 삭제했다.
+  - 로그인 안내 문구를 고쳤다.
+- **1e 문서**: CLAUDE.md·AGENTS.md 73행, architecture 새 절과 대체 표시, 핵심 결정·발견, M5 제안 머리말, README 색인을 고쳤다.
+- **발견 1 — Codex MCP**: `-c mcp_servers={}`는 사용자 MCP를 끄지 못했다(병합됨, codex-cli 0.173 오프라인 실측). `config/read`의 서버 이름마다 `thread/start`에서 `enabled=false`로 끄도록 고쳤고, 재실측으로 꺼짐을 확인했다.
+- **발견 2 — Codex AGENTS.md**
+  - 사용자 `~/.codex/AGENTS.md`는 Codex 요청 지시문에 들어간다.
+  - `project_doc_max_bytes=0`, `features.agents_md=false`, `instructions=""` 모두 효과가 없었다.
+  - 로그인 폴더를 함께 쓰는 한 끌 수 없으므로 오너 결정 대기다.
+  - Claude는 사용자·작업 공간 CLAUDE.md, hook, MCP가 들어가지 않음을 확인했다.
+- **검증**
+  - `cargo test -p elsecrew-core -p elsecrew-protocol`: PASS.
+  - sidecar 1차: 967 PASS / 13 FAIL. 모두 원칙 변경에 따른 기대 변경이어서 테스트를 새 원칙으로 고쳤다.
+    - 하나는 코드 결함이었다: named scope 필수 조건이 내부 후보 경로까지 막았다. 제품 경로에서만 대조하도록 고쳤다.
+  - `cargo test --workspace` 재실행 결과는 아래 마감 줄에 적는다.
+  - `npm test`: 1 FAIL(`--font-mono`) → 수정했다.
+  - `pnpm build`: PASS.
+  - 오프라인 실기(임시 HOME·가짜 키·로컬 가짜 API·프록시 차단)에서 Claude 2.1.335는 init(`cc-plugin-privacy`·`cc-plugin-verbs`)부터 result까지 통과했다.
+  - Codex 0.173.0은 preflight → thread 매칭 → turn 완료까지 통과했다.
+  - `codex sandbox` 결과: 작업 공간 쓰기만 되고 `.git`·바깥·`~/.codex` 쓰기와 네트워크는 막혔다. 바깥 읽기는 허용된다(읽기 범위 후퇴).
+  - grep 증거: 제품 코드 경로에 사용자 키체인·토큰 읽기·갱신이 없다. 상세는 작업 공간 루트의 `STAGE1-REVIEW.md`(커밋 안 함)에 있다.
+- **다음 할 일**
+  - 오너 결정: `~/.codex/AGENTS.md` 처리, Codex 읽기 범위 후퇴 수용 여부.
+  - 독립 검토자 1명 검토.
+  - 실제 계정 확인(별도 승인): 로그인 확인·모델 목록·실행 1회·취소·팀 위임·앱 커밋.
+  - 2단계: 옛 앱 전용 로그인·프로필 코드 삭제, 수동 정리 버튼.
+  - Windows 확인.
+
 ### 2026-12-03 · by Claude Opus 5.5 (claude-opus-5-5) — CI 적용 결과·운영 기준 문서 반영과 main 반영·Ruleset·T8~T10 (`orca/docs-ci-ruleset-results`, 기준 feature/ade = main fa9e21da)
 
 - **main 반영(오너 승인 e2979)**: Ruleset 적용 전에 `fa9e21da`를 `main`에 fast-forward push했다(`cfb92015` → `fa9e21da`, force 없음). `CI push` run 47074386596 attempt 1은 `checks / sidecar (macos, chat)` 러너 미할당 0스텝 취소로 failure였다. verdict는 `sidecar=abandoned`, gate는 `checks=abandoned`. 오너 승인(e3021)으로 `--failed` 1회 재실행했고 attempt 2는 9개 success였다. 이 SHA에 `CI gate (PR)` 체크는 없다. 앞서 PR #31 병합 `b3dc9b41`(run 47056659137)과 PR #30 병합 `fa9e21da`(run 47069789679)의 `feature/ade` push도 9개 success였다(T8).
@@ -430,7 +490,23 @@ Codex 3차 확인(HEAD fcb5d7e1): B1 해소·두 속성 시험 유효, B2의 기
 - 위저드 6단계: 에이전트 선택 → 진단 → 설치 → 로그인 → 첫 프로젝트 → 졸업식
 - 주요 모듈: 기존 Tauri `src-tauri/src/`, 공용 Rust `crates/elsecrew-{core,protocol,sidecar}`, M5 셸 `electron/`과 작업대 `src/m5/`
 ## 핵심 결정·발견 (고정 — 재조사 방지)
-- **Codex 버전 변화와 권한 정책 비교(2026-12-03)**:
+- **Orca식 단순 CLI 연동 1단계(2026-12-04, 오너 결정 1A·2A·3A)**: 상세는 `docs/proposals/orca-style-cli-integration.md`, 현행 동작은 `docs/architecture.md`의 "Orca식 1단계" 절에 있다. 아래 내용은 브랜치 `orca/ade-orca-style-stage1` 기준이다.
+  - **CLI 찾기와 로그인**
+    - CLI는 로그인 셸 PATH나 설정에서 고정한 경로로 찾는다(`cli_locator.rs`). codesign·버전 고정은 삭제했다.
+    - 로그인은 터미널과 같은 것을 쓴다. `CLAUDE_CONFIG_DIR`·`CODEX_HOME`을 지정하지 않는다.
+    - 앱 코드는 키체인·토큰·인증 파일을 읽거나 갱신하지 않는다. `provider_claude_refresh`와 Claude 사용량 조회는 삭제했다.
+  - **원칙: 보내는 설정은 강제, 받는 보고는 관측**
+    - 받는 보고: Claude init·control·events와 Codex `config/read`·알림이 기대와 달라도 실행을 멈추지 않는다. 차이와 플러그인은 기록한다.
+    - 실행을 멈추는 것은 프로세스 종료, 해석할 수 없는 프로토콜, 사용자 취소뿐이다.
+    - 보내는 권한: Codex 이름 정책은 내장 `sandbox_mode=workspace-write`(`-c`·`thread/start`)로 대체했다. 쓰기는 작업 공간뿐(`writable_roots=[]`, tmp 제외), `.git` 읽기 전용, `network_access=false`, `projects` untrusted다.
+    - Codex MCP 함정: `-c mcp_servers={}`는 사용자 테이블에 병합될 뿐 끄지 못한다(0.173 실측). `config/read`의 서버 이름마다 `thread/start` `config.mcp_servers.<이름>.enabled=false`로 끈다.
+    - 사용자 `~/.codex/AGENTS.md`는 로그인 폴더를 함께 쓰는 한 끌 방법이 없어 Codex 지시문에 들어간다(오너 결정 대기). Claude는 `CLAUDE.md`·hook·MCP가 들어가지 않음을 실측했다.
+  - **함정**
+    - 내장 sandbox는 디스크 읽기를 막지 않는다. 옛 이름 정책보다 후퇴한 부분이다.
+    - 앱에서 로그아웃하면 터미널 로그인도 풀린다.
+    - 옛 `claude-profile-v1`·`codex-profile-v1` 폴더는 임시 폴더·잠금 용도로만 남고 지우지 않는다(3A).
+  - 아래의 "Codex 버전 변화와 권한 정책 비교"와 "Claude 내장 mod와 safe-mode" 항목은 이 결정으로 대체됐다. 과거 근거로만 읽는다.
+- **Codex 버전 변화와 권한 정책 비교(2026-12-03)** — *2026-12-04 Orca식 1단계에서 이름 정책과 `config/read` 비교를 제거해 대체됨*:
   - ChatGPT.app 번들 Codex는 스스로 업데이트되고, 앱은 이 번들을 1순위로 쓴다. 새 Codex가 `config/read`의 이름 붙은 권한 정책에 필드를 추가하면, 엄격 비교(`named_config.rs` `normalized_policy`)가 모델 목록·사용량·실행을 막는다. 로그인 확인과 연결 표시는 이 비교를 하지 않아 '연결됨'으로 남는다.
   - 새 필드는 공식 소스로 의미를 확인한 null 기본값만 목록에 더한다. 0.171에서는 `transparent_tcp`, 0.173에서는 최상위 `credentials`를 더했다(openai/codex#62358, 설정 항목이 없는 예약 테이블).
   - 값이 있거나 모르는 키가 오면 계속 거부한다. 거부 메시지에는 공개 명세 키 이름(`DOCUMENTED_POLICY_KEYS`)만 붙고, 그 밖의 키는 `unknown policy entries: N`으로 개수만 남는다.
@@ -652,7 +728,7 @@ Codex 3차 확인(HEAD fcb5d7e1): B1 해소·두 속성 시험 유효, B2의 기
 - **2026-10-13 대형 프로젝트 현황**: Unix Git 파이프는 poll 준비 상태 대기로 변경(b08eddf), 파일/채팅 감시 한도 초과는 exact `watching:false,rescanRequired:true`를 양쪽 UI에 전달(c4fb3bf/60fccd8). 기존 실제10000파일 시험에서 snapshot53초·treeRoot1534ms(1000ms 초과), 편집/저장/diff 성공 뒤 반영 확인15초 대기 실패. 전체 성공 아님. 현재 성능 수집기·RSS 초과·Claude 실제 작업·Windows/출시 증거가 남으며 진단 PASS를 G6로 확대하지 않는다.
 - **최신 실제 응답 성공 범위(2026-10-13, c5dde79)**: 974Ab5에서 Codex gpt-6.1-sol medium planning1회 succeeded/cleanExit/응답 확인, 원본 불변/앱 정상 종료. Claude는 요청 ID 결속된 로그인 검사에서 idle로 실행 못 함. 전체 시험 FAIL이며 아래 이전 Codex requirements 차단은 최신 작은 planning 경로에서는 해소됐다. 다른 쓰기/복구/Windows/제품 완료로 확장하지 않는다.
 - **최신 실연결 차단(2026-10-13, e89bde5)**: W4SUaF는 두 로그인 유지·Codex 모델 선택 뒤 configRequirements/read 및 Claude start discovery differs에서 차단됐다. RUN_ACCEPTED 없음, 임시 원본 불변/정상 종료. 현재 Claude 링크2.1.296이며 이전2.1.293 관측을 현재 동작으로 가정하지 않는다. 10월8일 account/plugins 실패보다 앞 단계의 최신 증거다.
-- **Claude 내장 mod와 safe-mode(2026-10-08, 승인 2026-10-19)**: 공식 mods overview는 safe-mode/bare/disableAllHooks가 내장 mod를 끄지 않는다고 명시한다. e5324bd 패키지 시험에서 init plugins organization guard를 관측했다. 사용자 승인으로 서명 검증 native 연결의 정확한 단일 조직 guard만 수용하는 소스 구현을 진행했다. generic/fixture와 다른 plugin은 계속 거절한다. 조직 정책을 우회하는 임의 disable 또는 builtin 표시만으로 허용 금지. 실제 전체 shape·실계정 성공·최신 패키지는 미검증이다.
+- **Claude 내장 mod와 safe-mode(2026-10-08, 승인 2026-10-19)** — *2026-12-04 Orca식 1단계에서 plugin 허용 목록 비교를 없애고 관측·기록(`observedBuiltinPlugins`)으로 대체됨*: 공식 mods overview는 safe-mode/bare/disableAllHooks가 내장 mod를 끄지 않는다고 명시한다. e5324bd 패키지 시험에서 init plugins organization guard를 관측했다. 사용자 승인으로 서명 검증 native 연결의 정확한 단일 조직 guard만 수용하는 소스 구현을 진행했다. generic/fixture와 다른 plugin은 계속 거절한다. 조직 정책을 우회하는 임의 disable 또는 builtin 표시만으로 허용 금지. 실제 전체 shape·실계정 성공·최신 패키지는 미검증이다.
 - **Claude safe-mode 내장 플러그인(2026-10-08)**: 서명된2.1.293의 빈 임시 프로필/가짜 API/도구 없음에서도 init plugins가 cc-plugin-agents-md@builtin·cc-plugin-plugin-authoring@builtin을 보고했다. 공식 enabledPlugins에서 두 ID를 false로 지정하면 빈 배열이 된다(5ikQWQ→7D0mvz). 제품은 이를 명시 비활성화하며 알 수 없는 플러그인 거절은 유지한다. 실제 계정 성공·다른 버전 보장을 뜻하지 않는다.
 - **실제 연결 최신 관측(2026-10-08, 548c4f8)**: 두 로그인/모델 조회 및 실행 접수는 가능하나 실제 응답은 실패한다. 승인된 각1회 WD8GdD 시험에서 Codex turn stream account metadata, Claude init plugins other builtins 경계 실패·둘 다 cleanExit, 임시 원본 불변/앱 정상 종료를 확인했다. 이는 구체 payload 원인 확정이나 제품 완료가 아니다. 추가 실제 실행 승인은 소진됐으며 무계정2.1.293 plugins 제거 결과를 실계정 성공으로 대체하지 않는다.
 - **모델 선택과 실행 권한 분리(2026-10-07)**: Codex의 bounded catalog 표시값은 종료 확정·exe/helper/home 재검증 뒤 agent.getModelChoices/m5Models로 전달한다. 채팅/역할/workspace 결속과 단발 소비를 유지하고, 실행 경로는 여전히 선택 tuple의 새 preflight를 요구한다. 역할 화면은 projectId/revision/chatId로 remount해 이전 채팅 응답 유입을 막는다. 기능 코드f1a135c, 실제 목록 조회·안전 회귀는 최신 워크로그 참조.
