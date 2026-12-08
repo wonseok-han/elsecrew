@@ -483,14 +483,8 @@ function moduleFor(
   if (specifier === "electron") return fakes.electron;
   if (specifier === "./app-update-menu.ts") return { installAppUpdateMenu: (restart: (install: () => void) => Promise<boolean>, changed: (state: string) => void, reveal?: () => void) => { fakeUpdate.restartCallback = restart; fakeUpdate.changed = changed; fakeUpdate.reveal = reveal ?? null; return fakeUpdate.handle; } };
   if (specifier === "./zoom-menu.ts") return { installZoomGuardedMenu: (zoom: (step: -1 | 0 | 1) => void) => { installedZoom.current = zoom; }, zoomLevelAfter: zoomMenuModel.zoomLevelAfter };
-  // Usage reads touch the app keychain and network; the security harness only
-  // needs the reader to exist and must fail loudly if a handler reaches it.
-  if (specifier === "./claude-usage.ts") return {
-    createClaudeUsageReader: () => ({
-      read: async () => { throw new Error("unexpected usage read in main security harness"); },
-      invalidate: () => undefined,
-    }),
-  };
+  // Orca-style stage 1: main no longer has a Claude usage reader at all.
+  if (specifier === "./claude-usage.ts") throw new Error("main must not load the removed Claude usage reader");
   if (specifier.endsWith("provider-usage-v1.ts")) return usageContract;
   if (specifier.endsWith("preview-v1.ts")) return previewContract;
   if (specifier === "./preview-policy.ts") return previewPolicy;

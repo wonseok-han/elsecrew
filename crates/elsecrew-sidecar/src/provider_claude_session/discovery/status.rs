@@ -31,13 +31,13 @@ pub(super) fn inspect(
     let args: Vec<_> = args.iter().map(std::ffi::OsStr::new).collect();
     let mut command = crate::provider_login_gate::command(executable.revalidate()?, &args, &home)
         .map_err(|_| failure())?;
-    // Same Keychain identity and isolated config as the login command. The gate
-    // clears inherited API keys, proxies and vendor settings before these envs.
+    // The person's own sign-in, as their terminal sees it (Orca-style stage
+    // 1). The gate clears inherited API keys, proxies and vendor settings
+    // before these envs; the app folder is only the scratch place.
     command
         .env("HOME", &user_home)
-        .env("CLAUDE_CONFIG_DIR", &home)
         .env("TMPDIR", home.join("tmp"))
-        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("PATH", crate::cli_locator::login_path())
         .env("BROWSER", "/usr/bin/false")
         .env("DISABLE_AUTOUPDATER", "1")
         .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
@@ -87,7 +87,6 @@ pub(super) fn inspect(
                         Query::Auth => crate::provider_claude_login::account(
                             &output,
                             status.code().ok_or_else(failure)?,
-                            &home,
                         )
                         .map(Observation::CredentialsPresent),
                     };

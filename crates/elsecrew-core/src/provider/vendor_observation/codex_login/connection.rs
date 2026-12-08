@@ -40,9 +40,21 @@ pub struct LoginConnection {
     require_configuration: bool,
     pending_check_only: Option<bool>,
     isolation_warning: Option<super::super::codex_isolation_warning::IsolationWarning>,
+    /// Orca-style stage 1: the person's own Codex home and sign-in; its home,
+    /// account kind and notes are observed, not compared.
+    observing: bool,
 }
 
 impl LoginConnection {
+    /// Orca-style stage 1: sign in or check the sign-in of the person's own
+    /// Codex (their `~/.codex`, shared with the terminal). Any signed-in
+    /// account counts; request order and ids still hold.
+    pub fn begin_observing() -> Result<(Self, LoginRequest), ProviderError> {
+        let (mut connection, request) = Self::begin("/")?;
+        connection.observing = true;
+        Ok((connection, request))
+    }
+
     /// Dedicated connection IDs: 1 initialize, 2 login, 3 account read, 4 cancel.
     pub fn begin(expected_home: &str) -> Result<(Self, LoginRequest), ProviderError> {
         if !expected_home.starts_with('/')
@@ -66,6 +78,7 @@ impl LoginConnection {
                 require_configuration: false,
                 pending_check_only: None,
                 isolation_warning: None,
+                observing: false,
             },
             LoginRequest(request),
         ))
@@ -155,6 +168,12 @@ impl LoginConnection {
                     platform_os: String,
                 }
                 let init: Init = serde_json::from_slice(&result.bytes).map_err(|_| error())?;
+                if self.observing {
+                    self.state = ConnectionState::ReadyToLogin;
+                    return Ok(LoginAction::Send(LoginRequest(
+                        "{\"method\":\"initialized\",\"params\":{}}\n".into(),
+                    )));
+                }
                 if init.codex_home != self.expected_home
                     || init.platform_family != "unix"
                     || init.platform_os != "macos"
@@ -178,7 +197,12 @@ impl LoginConnection {
                 }
                 let header: Header = serde_json::from_slice(&input.bytes).map_err(|_| error())?;
                 if header.method.as_deref() == Some("account/updated") {
-                    validate_update(input)?;
+                    if !self.observing { validate_update(input)?; }
+                    return Ok(LoginAction::AccountUpdated);
+                }
+                if self.observing && header.method.is_some()
+                    && !matches!(header.method.as_deref(), Some("account/login/completed")) {
+                    // A note a newer Codex adds is observed only.
                     return Ok(LoginAction::AccountUpdated);
                 }
                 if self.state == ConnectionState::WaitingForBrowser {
@@ -195,12 +219,14 @@ impl LoginConnection {
                     return Ok(LoginAction::Send(LoginRequest("{\"id\":3,\"method\":\"account/read\",\"params\":{\"refreshToken\":false}}\n".into())));
                 }
                 #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
                 struct Reply {
                     id: u64,
                     result: Box<RawValue>,
                 }
                 let reply: Reply = serde_json::from_slice(&input.bytes).map_err(|_| error())?;
+                if !self.observing && input.json()?.as_object().is_some_and(|frame| frame.len() != 2) {
+                    return Err(error());
+                }
                 if reply.id != 3 {
                     return Err(error());
                 }
@@ -224,7 +250,7 @@ impl LoginConnection {
                 }
                 let account: AccountResult =
                     serde_json::from_slice(&result.bytes).map_err(|_| error())?;
-                if account.account.kind != "chatgpt" {
+                if !self.observing && account.account.kind != "chatgpt" {
                     return Err(error());
                 }
                 self.state = ConnectionState::CredentialsObserved;

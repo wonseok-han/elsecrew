@@ -41,8 +41,9 @@ pub enum Projection {
     RequiresHandling,
 }
 
+/// Orca-style stage 1: new envelope fields from a newer Codex are taken as
+/// they are; the method and params still have to parse.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Notification {
     method: String,
     params: Box<RawValue>,
@@ -184,8 +185,10 @@ impl TurnProjection {
             return Err(invalid());
         }
         // No JSON-RPC requests/responses can be mistaken for public notifications.
+        // A reroute to another model is the provider's own report: observed,
+        // not fatal (Orca-style stage 1).
         if frame.method == "model/rerouted" {
-            return Err(invalid());
+            return Ok(Projection::RequiresHandling);
         }
         let kind = match frame.method.as_str() {
             "item/agentMessage/delta" => Some(PublicKind::AgentMessage),
@@ -305,7 +308,11 @@ mod tests {
         }
     }
     #[test]
-    fn rejects_cross_turn_duplicate_fields_requests_and_reroutes_permanently() {
+    fn rejects_cross_turn_duplicate_fields_and_requests_permanently() {
+        // A reroute note and a new envelope field are observed (stage 1).
+        let mut p = TurnProjection::new("t", "r").unwrap();
+        p.project(&BoundedObservation::new(br#"{"method":"model/rerouted","params":{}}"#.to_vec()).unwrap()).unwrap();
+        p.project(&BoundedObservation::new(br#"{"method":"item/agentMessage/delta","jsonrpc":"2.0","params":{"threadId":"t","turnId":"r","itemId":"i","delta":"x"}}"#.to_vec()).unwrap()).unwrap();
         for raw in [
             r#"{"method":"item/agentMessage/delta","params":{"threadId":"other","turnId":"r","itemId":"i","delta":"SECRET"}}"#,
             r#"{"method":"item/agentMessage/delta","params":{"threadId":"t","turnId":"other","itemId":"i","delta":"SECRET"}}"#,
@@ -313,7 +320,6 @@ mod tests {
             r#"{"method":"item/agentMessage/delta","params":{"threadId":"t","turnId":"r","itemId":"i","delta":"a","delta":"SECRET"}}"#,
             r#"{"method":"item/completed","params":{"threadId":"t","turnId":"r","item":{"id":"i","type":"reasoning","type":"agentMessage","text":"SECRET"}}}"#,
             r#"{"id":1,"method":"item/agentMessage/delta","params":{}}"#,
-            r#"{"method":"model/rerouted","params":{}}"#,
         ] {
             let mut p = TurnProjection::new("t", "r").unwrap();
             let error = p

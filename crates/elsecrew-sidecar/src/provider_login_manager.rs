@@ -482,7 +482,19 @@ fn codex_installation_roots(home: Option<&Path>) -> Vec<PathBuf> {
     roots
 }
 
+/// The person's own `codex` (pinned in Settings, else the login PATH, else
+/// the known install places) and its companion `codex-code-mode-host` when
+/// one sits beside it, otherwise the CLI itself (Orca-style stage 1).
 pub(crate) fn select_installed_codex_pair(
+) -> Result<(PinnedExecutable, PinnedExecutable), SidecarError> {
+    let found = crate::cli_locator::locate(crate::cli_locator::Cli::Codex)?;
+    let companion = crate::cli_locator::codex_companion(&found.path);
+    Ok((PinnedExecutable::open_located(&found.path)?, PinnedExecutable::open_located(&companion)?))
+}
+
+/// Before stage 1: only the app bundles and the native installer's places.
+#[allow(dead_code)]
+fn select_bundled_codex_pair(
 ) -> Result<(PinnedExecutable, PinnedExecutable), SidecarError> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let roots = codex_installation_roots(home.as_deref());
@@ -516,8 +528,8 @@ fn authenticate_standalone_pair(
     bin: &Path,
 ) -> Result<(PinnedExecutable, PinnedExecutable), SidecarError> {
     Ok((
-        PinnedExecutable::open_codex_signed(&bin.join("codex"), false)?,
-        PinnedExecutable::open_codex_signed(&bin.join("codex-code-mode-host"), true)?,
+        PinnedExecutable::open_located(&bin.join("codex"))?,
+        PinnedExecutable::open_located(&bin.join("codex-code-mode-host"))?,
     ))
 }
 
@@ -562,8 +574,8 @@ fn select_signed_pair(
 ) -> Result<(PinnedExecutable, PinnedExecutable), SidecarError> {
     select_candidates(roots, |cli, host| {
         Ok((
-            PinnedExecutable::open_codex_signed(cli, false)?,
-            PinnedExecutable::open_codex_signed(host, true)?,
+            PinnedExecutable::open_located(cli)?,
+            PinnedExecutable::open_located(host)?,
         ))
     })
 }
@@ -639,7 +651,9 @@ fn run(
             helper
                 .revalidate()
                 .map_err(|_| std::io::Error::other("helper changed"))?;
-            let isolation = crate::provider_profile::codex_isolation_argument(&home, &home)?;
+            // The person's own Codex and sign-in (`~/.codex`), shared with
+            // their terminal (Orca-style stage 1); the app folder is only the
+            // scratch place. Their MCP servers stay off here too.
             let mut command = provider_login_gate::command(
                 path,
                 &[
@@ -647,7 +661,7 @@ fn run(
                     "--listen".as_ref(),
                     "stdio://".as_ref(),
                     "-c".as_ref(),
-                    isolation.as_os_str(),
+                    "mcp_servers={}".as_ref(),
                     "-c".as_ref(),
                     "features.hooks=false".as_ref(),
                     "-c".as_ref(),
@@ -657,11 +671,12 @@ fn run(
                 ],
                 &home,
             )?;
+            if let Some(user_home) = std::env::var_os("HOME").filter(|value| Path::new(value).is_absolute()) {
+                command.env("HOME", user_home);
+            }
             command
-                .env("HOME", &home)
-                .env("CODEX_HOME", &home)
                 .env("TMPDIR", home.join("tmp"))
-                .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+                .env("PATH", crate::cli_locator::login_path());
             command.spawn()
         },
         |child| {

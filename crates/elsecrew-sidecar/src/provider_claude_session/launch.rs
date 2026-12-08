@@ -1,4 +1,4 @@
-//! Signed parent invocation; not evidence of tool confinement or managed policy.
+//! Pinned parent invocation; not evidence of tool confinement or managed policy.
 use super::{scoped_arguments, failure, ToolAccess};
 use crate::{provider_executable::PinnedExecutable, provider_login_process::LoginProcess, SidecarError};
 use std::{path::{Path, PathBuf}, process::{Child, Command}};
@@ -47,10 +47,10 @@ impl ClaudeCommand {
     }
 
     pub(crate) fn new(executable: &Path, home: &Path, workspace: &Path, source: &Path, model: &str, effort: Option<&str>, access: ToolAccess) -> Result<Self, SidecarError> {
-        Self::with_pin(PinnedExecutable::open_claude_signed(executable)?, home, workspace, source, model, effort, access)
+        Self::with_pin(PinnedExecutable::open_located(executable)?, home, workspace, source, model, effort, access)
     }
 
-    /// The same command from an executable pinned (signature checked) ahead,
+    /// The same command from an executable pinned ahead,
     /// off the engine's loop (ADE stabilization A). Arguments and environment
     /// are composed here, from the files as they are now (PR #25 review I2).
     pub(crate) fn with_pin(executable: PinnedExecutable, home: &Path, workspace: &Path, source: &Path, model: &str, effort: Option<&str>, access: ToolAccess) -> Result<Self, SidecarError> {
@@ -63,12 +63,14 @@ impl ClaudeCommand {
         let borrowed: Vec<_> = args.iter().map(|arg| arg.as_os_str()).collect();
         let mut command = crate::provider_login_gate::command(executable.revalidate()?, &borrowed, workspace)
             .map_err(|_| failure())?;
-        // Keep the OS HOME for Keychain, isolate only Claude's config namespace.
-        // The gate clears the inherited environment; no API keys/proxies are copied.
+        // The person's own home and sign-in, as their terminal has them
+        // (Orca-style stage 1); their personal settings, hooks, MCP and
+        // plugins stay off through the arguments (decision 2A). The gate
+        // clears the inherited environment; no API keys/proxies are copied.
+        // The app folder is only the scratch place for temporary files.
         command.env("HOME", user_home)
-            .env("CLAUDE_CONFIG_DIR", home)
             .env("TMPDIR", home.join("tmp"))
-            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("PATH", crate::cli_locator::login_path())
             .env("BROWSER", "/usr/bin/false")
             .env("DISABLE_AUTOUPDATER", "1")
             // Non-interactive sessions must not register vendor built-in agents.

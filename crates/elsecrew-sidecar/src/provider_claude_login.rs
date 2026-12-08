@@ -1,4 +1,6 @@
-//! Publisher-authenticated, model-free Claude auth in the app credential namespace.
+//! Model-free Claude sign-in and sign-in check through the person's own
+//! `claude` (Orca-style stage 1): the CLI keeps its sign-in where it always
+//! does, shared with the person's terminal. The app never reads it.
 use crate::{
     provider_claude_profile::ClaudeProfileBinding, provider_executable::PinnedExecutable,
     provider_login_gate, provider_login_io::OutputChunk, provider_login_process::LoginProcess,
@@ -23,11 +25,11 @@ pub(crate) fn diagnose() -> Result<(), SidecarError> {
     installed_executable().map(|_| ())
 }
 
-/// Shared native discovery for login and future runtime owners. Does not execute it.
+/// The person's own `claude`: pinned in Settings, else on the login PATH,
+/// else the native installer's place. Does not execute it.
 pub(crate) fn installed_executable() -> Result<PinnedExecutable, SidecarError> {
-    installed_executable_at_home(&PathBuf::from(
-        std::env::var_os("HOME").ok_or_else(failure)?,
-    ))
+    let found = crate::cli_locator::locate(crate::cli_locator::Cli::Claude)?;
+    PinnedExecutable::open_located(&found.path)
 }
 
 /// Use the install transaction's retained home, not a fresh environment lookup.
@@ -62,25 +64,14 @@ pub(crate) fn run(
         publish("canceled", None, None);
         return Ok(());
     }
-    // The engine renews the sign-in itself only while no run of Claude works
-    // (ADE multi-project P5): a working Claude Code renews it under its own
-    // lock (`.oauth_refresh.lock`), which this renewal does not take. A run's
-    // hold makes the exclusive hold busy, and the renewal is then left to it.
-    let refreshed = crate::provider_claude_refresh::refresh_if_expired(profile, cancel);
-    if cancel.load(Ordering::Acquire) {
-        publish("canceled", None, None);
-        return Ok(());
-    }
-    match refreshed {
-        Err(error) if error.kind() == "providerBusy" && !crate::provider_login_process::profile_run_holds(profile)?.is_empty() => {}
-        other => other?,
-    }
+    // Renewing the sign-in is the CLI's own job, under its own lock; the app
+    // never touches the stored sign-in (Orca-style stage 1).
     let (bytes, exit) = command(profile, &executable, cancel, true, publish)?;
     if cancel.load(Ordering::Acquire) {
         publish("canceled", None, None);
         return Ok(());
     }
-    let connected = account(&bytes, exit, &profile.revalidate()?)?;
+    let connected = account(&bytes, exit)?;
     if !check_only && !connected {
         return Err(failure());
     }
@@ -106,7 +97,7 @@ fn select_executable(
         .read_link_contents(launcher.file_name().ok_or_else(failure)?)
         .map_err(|_| failure())?;
     let selected = selected_version_path(versions, &target)?;
-    PinnedExecutable::open_claude_signed(&selected)
+    PinnedExecutable::open_located(&selected)
 }
 
 fn selected_version_path(
@@ -132,18 +123,14 @@ fn selected_version_path(
     Ok(versions.join(name))
 }
 
-pub(crate) fn account(bytes: &[u8], exit: i32, home: &std::path::Path) -> Result<bool, SidecarError> {
+/// `claude auth status --json`: signed in or not, whichever way the person
+/// signed in (claude.ai, an API key, a cloud provider). Its other fields are
+/// the CLI's own and are not compared (Orca-style stage 1).
+pub(crate) fn account(bytes: &[u8], exit: i32) -> Result<bool, SidecarError> {
     let observation = BoundedObservation::new(bytes.to_vec()).map_err(|_| failure())?;
     let auth = Vendor::Claude21269
         .observe_auth(&observation, exit)
         .map_err(|_| failure())?;
-    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| failure())?;
-    if value["configDirectory"].as_str() != home.to_str()
-        || value["apiProvider"] != "firstParty"
-        || (auth == AuthObservation::CredentialsPresent && value["authMethod"] != "claude.ai")
-    {
-        return Err(failure());
-    }
     Ok(auth == AuthObservation::CredentialsPresent)
 }
 
@@ -200,9 +187,9 @@ fn command_with_code(
     if cancel.load(Ordering::Acquire) {
         return Err(failure());
     }
+    // The app's own folder is only a scratch place (temporary files, the
+    // sign-in hold); the CLI reads its sign-in from the person's own home.
     let home = profile.revalidate()?;
-    // macOS resolves the default Keychain through the OS user's HOME. Keep
-    // credentials/settings isolated with CLAUDE_CONFIG_DIR, not a fake OS home.
     let user_home = PathBuf::from(std::env::var_os("HOME").ok_or_else(failure)?);
     if !user_home.is_absolute() || user_home == home {
         return Err(failure());
@@ -224,9 +211,8 @@ fn command_with_code(
                 let mut cmd =
                     provider_login_gate::command(path, &args.map(std::ffi::OsStr::new), &home)?;
                 cmd.env("HOME", &user_home)
-                    .env("CLAUDE_CONFIG_DIR", &home)
                     .env("TMPDIR", home.join("tmp"))
-                    .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+                    .env("PATH", crate::cli_locator::login_path())
                     .env("BROWSER", "/usr/bin/false")
                     .env("DISABLE_AUTOUPDATER", "1")
                     .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
@@ -317,7 +303,7 @@ mod tests {
     use sha2::{Digest, Sha256};
     use std::os::unix::fs::PermissionsExt;
     #[test]
-    fn installed_version_names_never_authorize_unsigned_bytes() {
+    fn installed_version_link_selects_its_version_file_without_a_signature() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         assert_eq!(
@@ -334,13 +320,13 @@ mod tests {
                 .unwrap();
         }
         std::os::unix::fs::symlink(root.join("99.0.0"), root.join("launcher")).unwrap();
-        assert_eq!(
-            select_executable(&root, &root.join("launcher"))
-                .err()
-                .unwrap()
-                .kind(),
-            "providerExecutableChanged"
-        );
+        // Orca-style stage 1: the person's installed version runs as found
+        // (no signature or version list); only its bytes are bound.
+        let selected = select_executable(&root, &root.join("launcher")).unwrap();
+        assert_eq!(selected.revalidate().unwrap(), root.join("99.0.0").as_path());
+        std::fs::remove_file(root.join("launcher")).unwrap();
+        std::os::unix::fs::symlink(root.join("2.1.275/nested"), root.join("launcher")).unwrap();
+        assert!(select_executable(&root, &root.join("launcher")).is_err());
     }
 
     #[test]
@@ -368,9 +354,6 @@ mod tests {
     #[ignore = "read-only installed Claude signature verification; does not execute provider"]
     fn installed_claude_launcher_selects_authenticated_current_version() {
         diagnose().unwrap();
-        assert!(
-            PinnedExecutable::open_claude_signed(std::path::Path::new("/usr/bin/true")).is_err()
-        );
     }
     #[test]
     fn os_home_and_app_credential_namespace_are_separate() {
@@ -379,7 +362,8 @@ mod tests {
         let storage = crate::Storage::open(&root.join("elsecrew.sqlite3")).unwrap();
         let profile = ClaudeProfileBinding::from_storage(&storage).unwrap();
         let path = root.join("fake-claude-env");
-        let script = b"#!/bin/sh\n[ \"$HOME\" != \"$CLAUDE_CONFIG_DIR\" ] || exit 9\n[ \"$PWD\" = \"$CLAUDE_CONFIG_DIR\" ] || exit 10\n[ \"$TMPDIR\" = \"$CLAUDE_CONFIG_DIR/tmp\" ] || exit 11\nprintf '%s' \"$HOME\"\n";
+        // Orca-style stage 1: no app config folder; the CLI's own home decides.
+        let script = b"#!/bin/sh\n[ -z \"$CLAUDE_CONFIG_DIR\" ] || exit 9\n[ \"$TMPDIR\" = \"$PWD/tmp\" ] || exit 11\nprintf '%s' \"$HOME\"\n";
         std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
         let executable = PinnedExecutable::open(&path, Sha256::digest(script).into()).unwrap();
@@ -445,7 +429,7 @@ mod tests {
         })
         .unwrap();
         assert!(!root.join("claude-login.pending").exists());
-        assert!(!account(&bytes, exit, &profile.revalidate().unwrap()).unwrap());
+        assert!(!account(&bytes, exit).unwrap());
         let result = command(&profile, &executable, &cancel, false, &|state, url, _| {
             assert_eq!(state, "waiting");
             assert!(url
@@ -457,7 +441,7 @@ mod tests {
         assert!(!root.join("claude-login.pending").exists());
     }
     #[test]
-    fn url_must_be_complete_and_official_and_auth_must_match_namespace() {
+    fn url_must_be_complete_and_official_and_any_sign_in_counts() {
         assert!(browser_url(b"https://claude.ai/oauth/authorize?state=x")
             .unwrap()
             .is_none());
@@ -472,15 +456,13 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let home = std::path::Path::new("/app/claude");
         for (logged, exit, expected) in [(true, 0, true), (false, 1, false)] {
-            let mut value = serde_json::json!({"loggedIn":logged,"authMethod":"claude.ai","apiProvider":"firstParty","configDirectory":"/app/claude"});
-            assert_eq!(
-                account(value.to_string().as_bytes(), exit, home).unwrap(),
-                expected
-            );
+            let mut value = serde_json::json!({"loggedIn":logged,"authMethod":"claude.ai","apiProvider":"firstParty","configDirectory":"/Users/someone/.claude"});
+            assert_eq!(account(value.to_string().as_bytes(), exit).unwrap(), expected);
+            // The person's own config folder and sign-in kind are theirs.
             value["configDirectory"] = "/other".into();
-            assert!(account(value.to_string().as_bytes(), exit, home).is_err());
+            value["authMethod"] = "api_key".into();
+            assert_eq!(account(value.to_string().as_bytes(), exit).unwrap(), expected);
         }
     }
 }

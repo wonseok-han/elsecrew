@@ -4,6 +4,8 @@
 >
 > 최초 작성 2026-08-24. 현재 구현 구조와 검증 상태는 [`../architecture.md`](../architecture.md), 작업 경과와 최신 게이트 판정은 [`../history.md`](../history.md)를 본다. 이 문서의 제안·완료 기준을 현재 동작으로 인용하지 않는다.
 >
+> **2026-12-04 Orca식 1단계(오너 결정 1A·2A·3A)로 바뀐 계약**: 이 문서의 공급자 계약 가운데 *앱 전용 로그인 프로필*, *서명·버전 고정 실행 파일*, *init·config/read·알림을 기대값과 정확히 비교해 다르면 실행을 거절(fail-closed)* 하는 부분은 더 이상 목표가 아니다. 앱은 사용자 CLI와 터미널 로그인을 재사용하고, 보내는 권한 설정은 유지하되 받는 보고는 관측·기록만 한다. 원본 보호·작업 공간 격리·`.git` 읽기 전용·앱 커밋·종료/복구 fail-closed는 그대로다. 근거와 단계는 [`orca-style-cli-integration.md`](orca-style-cli-integration.md), 현행은 architecture의 Orca식 1단계 절을 본다.
+>
 > 인터랙티브 시안: [`m5-guided-start-concept.html`](m5-guided-start-concept.html)은 설치·로그인부터 실제 프로젝트의 첫 변경 검토까지, [`m5-agent-ide-concept.html`](m5-agent-ide-concept.html)은 이후 여러 프로젝트 작업대를 직접 조작해 보는 동반 검토 자료다.
 
 ## 0. 이 문서를 읽는 법

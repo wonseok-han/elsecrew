@@ -77,8 +77,10 @@ impl SessionObservation {
         agent_run_id(&self.run_id, "runId")?;
         id(&self.connection_id, "connectionId")?;
         timestamp(&self.observed_at, "observedAt")?;
-        if self.observed_builtin_plugins.len() > 2
-            || self.observed_builtin_plugins.iter().any(|name| !matches!(name.as_str(), "cc-plugin-privacy@builtin" | "cc-plugin-sec-default@builtin"))
+        // Orca-style stage 1: whatever plugins the person's own Claude Code
+        // reported are recorded (sorted, unique, bounded names), not refused.
+        if self.observed_builtin_plugins.len() > 32
+            || self.observed_builtin_plugins.iter().any(|name| name.is_empty() || name.len() > 128 || name.chars().any(char::is_control))
             || self.observed_builtin_plugins.windows(2).any(|pair| pair[0] >= pair[1]) {
             return fail("Claude builtin observations differ");
         }
@@ -142,7 +144,9 @@ mod tests {
             session.observed_builtin_plugins = plugins;
             assert!(session.validate_against(&preflight).is_ok());
         }
-        for plugins in [vec!["unknown".into()], vec!["cc-plugin-privacy@builtin".into(); 2], vec!["cc-plugin-sec-default@builtin".into(), "cc-plugin-privacy@builtin".into()], vec!["cc-plugin-sec-default@builtin".into(); 2]] {
+        session.observed_builtin_plugins = vec!["cc-plugin-privacy@builtin".into(), "cc-plugin-verbs@builtin".into()];
+        assert!(session.validate_against(&preflight).is_ok());
+        for plugins in [vec!["".into()], vec!["cc-plugin-privacy@builtin".into(); 2], vec!["cc-plugin-sec-default@builtin".into(), "cc-plugin-privacy@builtin".into()], vec!["cc-plugin-sec-default@builtin".into(); 2]] {
             session.observed_builtin_plugins = plugins;
             assert!(session.validate_against(&preflight).is_err());
         }

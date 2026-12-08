@@ -1214,6 +1214,44 @@ fn explicit_provider_connections_persist_and_gate_native_work_without_auth_chang
     assert_eq!(reopened.projects.provider_connections().unwrap()["claude-code"],true);
 }
 
+/// Orca-style stage 1: a missing CLI makes a capability query answer
+/// "not installed" (canStart false) while starts, model lists and any other
+/// locate failure keep refusing. The gate is the same function the binary
+/// uses; `binary_missing_cli_*` in `tests/stdio_process.rs` drives it end to end.
+#[cfg(unix)]
+#[test]
+fn missing_cli_answers_capability_not_installed_but_keeps_launches_blocked() {
+    let missing = || Err(SidecarError::new("providerExecutableMissing", "codex was not found"));
+    assert_eq!(cli_gate("agent.getCapabilities", missing()).unwrap(), true);
+    for method in ["run.startAgent", "agent.getModelChoices", "provider.login", "provider.install"] {
+        assert_eq!(cli_gate(method, missing()).unwrap_err().kind(), "providerExecutableMissing", "{method}");
+    }
+    // Only a missing CLI becomes "not installed"; other failures stay errors.
+    let other = Err(SidecarError::new("providerDisconnected", "other"));
+    assert_eq!(cli_gate("agent.getCapabilities", other).unwrap_err().kind(), "providerDisconnected");
+    for method in ["agent.getCapabilities", "run.startAgent", "agent.getModelChoices"] {
+        assert_eq!(cli_gate(method, Ok(())).unwrap(), false, "{method}");
+    }
+
+    let runtime = agent_runtime::AgentRuntime::native_candidate();
+    let (_root, path) = database();
+    let storage = Storage::open(&path).unwrap();
+    for name in ["codex", "claude-code"] {
+        let input = serde_json::from_value(json!({"runtime":name,"refresh":true})).unwrap();
+        let capability = runtime.not_installed_capability(&storage, &input).unwrap();
+        elsecrew_protocol::agent_adapter_v1::validate_agent_adapter_payload_v1("capabilitySnapshot", &capability).unwrap();
+        assert_eq!(capability["canStart"], false);
+        assert_eq!(capability["installationState"], "notInstalled");
+        assert_eq!(capability["executable"], Value::Null);
+        assert_eq!(capability["models"], json!([]));
+        #[cfg(target_os = "macos")]
+        assert_eq!(capability["blockedReason"], "notInstalled");
+    }
+    // A scoped query of an unknown task is refused, never answered unscoped.
+    let scoped = serde_json::from_value(json!({"runtime":"codex","refresh":true,"chatId":"chat_missing","roleId":"coding"})).unwrap();
+    assert!(runtime.not_installed_capability(&storage, &scoped).is_err());
+}
+
 #[test]
 fn one_failed_request_is_answered_and_never_ends_the_engine() {
     let request = request_value("sidecar_failed_request", "req_failed", "recovery.resolveAgent", json!({}));

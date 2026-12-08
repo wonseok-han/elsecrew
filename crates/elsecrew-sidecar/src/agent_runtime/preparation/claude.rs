@@ -75,7 +75,7 @@ pub(crate) struct PreparedClaudeLaunch {
 
 impl PreparedClaudeLaunch {
     pub(crate) fn build(executable: PathBuf) -> Result<Self, SidecarError> {
-        let pin = crate::provider_executable::PinnedExecutable::open_claude_signed(&executable)?;
+        let pin = crate::provider_executable::PinnedExecutable::open_located(&executable)?;
         Ok(Self { executable, pin })
     }
 }

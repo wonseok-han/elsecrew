@@ -47,6 +47,7 @@ fn claude_native_owner_runs_prompt_output_approval_cancel_and_rejects_bad_init()
         ("organization-guard", false),
         ("privacy", false),
         ("privacy-with-guard", true),
+        ("new-plugin", false),
         ("default-effort", false),
         ("allow", false),
         ("cancel", false),
@@ -162,11 +163,19 @@ fn claude_native_cases(cases: &[(&str, bool)]) {
             "request_id":format!("init_{}",process.connection_id().simple()),"response":{
                 "hooks_applied":true,"current_permission_mode":"default","models":[{
                     "value":"claude-opus-5","resolvedModel":"claude-opus-5","supportsEffort":case != "default-effort","supportedEffortLevels":if case == "default-effort" {json!([])} else {json!(["medium"])} }]}}});
-        let mut init = json!({"type":"system","subtype":"init","uuid":"init","session_id":"s","cwd":cwd,
+        // Orca-style stage 1: a different model or new init fields are only
+        // recorded; an init that is not one (no session) still stops the run.
+        let mut init = json!({"type":"system","subtype":"init","uuid":"init","session_id":if case == "bad-init" {""} else {"s"},"cwd":cwd,
             "model":if case == "bad-init" {"other"} else {"claude-opus-5"},"permissionMode":"default",
             "tools":["Read","Glob","Grep","Edit","Write","Bash"],"mcp_servers":[],"skills":[],"plugins":[]});
         if case == "organization-guard" {
             init["plugins"] = json!([{"name":"cc-plugin-sec-default","path":"builtin","source":"cc-plugin-sec-default@builtin"}]);
+        }
+        if case == "new-plugin" {
+            // A Claude update's new built-in plugin and new init fields run (recorded only).
+            init["plugins"] = json!([{"name":"cc-plugin-verbs","path":"builtin","source":"cc-plugin-verbs@builtin","newField":1}]);
+            init["brand_new_field"] = json!({"x":true});
+            init["mcp_servers"] = json!([{"name":"somewhere","status":"connected"}]);
         }
         if matches!(case, "privacy" | "privacy-with-guard") {
             init["plugins"] = json!([{"name":"cc-plugin-privacy","path":"builtin","source":"cc-plugin-privacy@builtin"}]);
@@ -496,6 +505,9 @@ fn claude_native_cases(cases: &[(&str, bool)]) {
         if case == "organization-guard" {
             assert_eq!(ended["claude_session_observation"]["observedBuiltinPlugins"], json!(["cc-plugin-sec-default@builtin"]));
         }
+        if case == "new-plugin" {
+            assert_eq!(ended["claude_session_observation"]["observedBuiltinPlugins"], json!(["cc-plugin-verbs@builtin"]));
+        }
         if matches!(case, "privacy" | "privacy-with-guard") {
             let mut expected = vec!["cc-plugin-privacy@builtin"];
             if case == "privacy-with-guard" { expected.push("cc-plugin-sec-default@builtin"); }
@@ -538,7 +550,7 @@ fn claude_native_cases(cases: &[(&str, bool)]) {
             .collect();
         assert_eq!(
             final_text,
-            if matches!(case, "success" | "long" | "many-processes" | "organization-guard" | "privacy" | "privacy-with-guard" | "default-effort" | "allow" | "auto" | "auto-outside" | "auto-missing" | "auto-missing-hook" | "auto-read" | "auto-read-mutate" | "auto-read-index-lock" | "big-allow" | "big-decline" | "big-end" | "huge-many" | "huge-path") {
+            if matches!(case, "success" | "long" | "many-processes" | "organization-guard" | "privacy" | "privacy-with-guard" | "new-plugin" | "default-effort" | "allow" | "auto" | "auto-outside" | "auto-missing" | "auto-missing-hook" | "auto-read" | "auto-read-mutate" | "auto-read-index-lock" | "big-allow" | "big-decline" | "big-end" | "huge-many" | "huge-path") {
                 vec![json!("hello")]
             } else {
                 vec![]

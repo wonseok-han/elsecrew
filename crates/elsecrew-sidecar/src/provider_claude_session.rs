@@ -63,6 +63,15 @@ pub(crate) fn scoped_arguments(model: &str, effort: Option<&str>, access: ToolAc
     literal(workspace)?;
     let mut denied = vec![literal(home)?, literal(source)?];
     for name in [".git", ".claude", ".codex", ".agents"] { denied.push(literal(&workspace.join(name))?); }
+    // Orca-style stage 1: the CLI now keeps its sign-in and history in the
+    // person's own `~/.claude` (and Codex in `~/.codex`); the agent's file
+    // tools and sandboxed commands stay out of both.
+    if let Some(user_home) = std::env::var_os("HOME").map(std::path::PathBuf::from).filter(|home| home.is_absolute()) {
+        for name in [".claude", ".codex"] {
+            let own = user_home.join(name);
+            if !workspace.starts_with(&own) && !own.starts_with(workspace) { denied.push(literal(&own)?); }
+        }
+    }
     // A task worktree (user decision 2026-11-18): sandboxed commands may read
     // its `.git` link and the repository's Git data so Git works; writes and
     // the file tools stay denied. Only the repository's own `.git` reopens.
@@ -551,7 +560,7 @@ impl ControlInitialization {
             prompt_attempted: false,
             transmitting: false,
             permissions:
-                elsecrew_core::provider::vendor_observation::claude_session::Session::for_native_builtin_guards(
+                elsecrew_core::provider::vendor_observation::claude_session::Session::for_native_observing(
                     expected,
                 ),
         })

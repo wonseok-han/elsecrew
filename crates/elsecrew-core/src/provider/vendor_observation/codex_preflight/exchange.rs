@@ -53,6 +53,17 @@ pub struct PreflightExchange {
     configuration_detail: Option<String>,
     display_models: Option<Vec<super::CatalogModel>>,
     display_usage: Option<serde_json::Value>,
+    /// Orca-style stage 1: the settings this app sends are kept, and what the
+    /// person's own Codex reports back is observed, not compared. Only a
+    /// broken protocol (order, ids, unparseable frames) stops the exchange.
+    observing: bool,
+    /// The one workspace an observing exchange may start its thread in.
+    observed_cwd: Option<std::path::PathBuf>,
+    /// Observing only: the person's own MCP server names from `config/read`.
+    /// A `-c mcp_servers={}` launch override merges into their table instead
+    /// of replacing it (found 2026-12-04 with codex-cli 0.173), so the thread
+    /// turns each one off by name (decision 2A).
+    personal_mcp_servers: Vec<String>,
 }
 
 fn invalid() -> ProviderError {
@@ -124,7 +135,31 @@ impl PreflightExchange {
             configuration_detail: None,
             display_models: None,
             display_usage: None,
+            observing: false,
+            observed_cwd: None,
+            personal_mcp_servers: Vec::new(),
         })
+    }
+
+    /// Orca-style stage 1 run and discovery exchange: the person's own Codex
+    /// with the app's permissions sent as `-c` arguments and on thread/start.
+    /// Its configuration, account kind, managed requirements, model catalog
+    /// and notifications are observed, never compared; Codex itself refuses
+    /// what it cannot do. The thread may start only in `cwd`.
+    pub fn observing(
+        profile: &ExpectedProfile<'_>,
+        cwd: &std::path::Path,
+        permission: ExpectedPermission,
+    ) -> Result<Self, ProviderError> {
+        let path = Self::validate_thread_cwd(cwd)?;
+        let mut flow = Self::with_permission(profile, path, permission)?;
+        flow.observing = true;
+        flow.observed_cwd = Some(cwd.into());
+        Ok(flow)
+    }
+
+    pub fn is_observing(&self) -> bool {
+        self.observing
     }
 
     /// Named policy preflight on this exact connection and snapshot path.
@@ -246,6 +281,7 @@ impl PreflightExchange {
         if self
             .named_cwd
             .as_deref()
+            .or(self.observed_cwd.as_deref())
             .is_some_and(|expected| expected != cwd)
         {
             return Err(invalid());
@@ -268,6 +304,11 @@ impl PreflightExchange {
                 "writable_roots":[], "network_access":false,
                 "exclude_tmpdir_env_var":true, "exclude_slash_tmp":true
             });
+        }
+        if self.observing && !self.personal_mcp_servers.is_empty() {
+            let off: serde_json::Map<String, serde_json::Value> = self.personal_mcp_servers.iter()
+                .map(|name| (name.clone(), serde_json::json!({"enabled": false}))).collect();
+            request["params"]["config"]["mcp_servers"] = serde_json::Value::Object(off);
         }
         self.thread_cwd = Some(cwd.to_owned());
         self.state = PreflightState::ThreadStarting;
@@ -372,6 +413,82 @@ impl PreflightExchange {
         Ok(())
     }
 
+    /// The observing exchange: request order and correlation ids still hold,
+    /// and the thread id must come back in both the reply and its note.
+    /// Everything else Codex reports is taken as it is.
+    fn accept_observing(&mut self, input: &BoundedObservation) -> Result<PreflightState, ProviderError> {
+        let value = input.json()?;
+        let method = value.get("method").and_then(|m| m.as_str());
+        if self.state == PreflightState::ThreadStarting {
+            if let Some(method) = method {
+                // Any other note (account, warnings, new kinds) is observed only.
+                if method == "thread/started" {
+                    let id = value["params"]["thread"]["id"].as_str().ok_or_else(invalid)?;
+                    if self.notified_thread_id.is_some() || id.is_empty() || id.len() > 128
+                        || id.chars().any(char::is_control) {
+                        return Err(invalid());
+                    }
+                    self.notified_thread_id = Some(id.to_owned());
+                    return self.match_thread_pair();
+                }
+                return Ok(self.state);
+            }
+            if self.thread_id.is_some() || value.get("id").and_then(|id| id.as_u64()) != Some(5) {
+                return Err(invalid());
+            }
+            let id = value["result"]["thread"]["id"].as_str().ok_or_else(invalid)?;
+            if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
+                return Err(invalid());
+            }
+            self.thread_id = Some(id.to_owned());
+            return self.match_thread_pair();
+        }
+        if self.state != PreflightState::Checking {
+            return Err(invalid());
+        }
+        if method.is_some() {
+            return Ok(self.state);
+        }
+        let (kind, observation) = self.rpc.accept(input).map_err(|error| {
+            self.configuration_failure = Some(if value.get("error").is_some() {
+                "provider RPC error response"
+            } else { "RPC response envelope" });
+            error
+        })?;
+        match kind {
+            ObservationKind::Usage => { self.display_usage = super::super::account_usage::codex(&observation).ok(); }
+            ObservationKind::Models => { self.display_models = super::read_model_catalog(&observation).ok(); }
+            ObservationKind::Requirements => self.state = PreflightState::ObservationsMatched,
+            ObservationKind::Config if self.configuration_only => self.state = PreflightState::ConfigurationMatched,
+            // Signed in at all (any account kind): the one account fact the
+            // start needs. Not signed in stops here with a clear stage.
+            ObservationKind::Account => {
+                if !observation.json()?.get("account").is_some_and(serde_json::Value::is_object) {
+                    self.configuration_failure = Some("not signed in");
+                    return Err(invalid());
+                }
+            }
+            // The person's own MCP servers are turned off by name at thread
+            // start; a table this app cannot name keeps the run from starting.
+            ObservationKind::Config => {
+                let config = observation.json()?;
+                let names = match config["config"].get("mcp_servers") {
+                    None | Some(serde_json::Value::Null) => Vec::new(),
+                    Some(serde_json::Value::Object(table)) if table.len() <= 64
+                        && table.keys().all(|name| !name.is_empty() && name.len() <= 128 && !name.chars().any(char::is_control)) =>
+                        table.keys().cloned().collect(),
+                    Some(_) => {
+                        self.configuration_failure = Some("personal MCP servers");
+                        return Err(invalid());
+                    }
+                };
+                self.personal_mcp_servers = names;
+            }
+            ObservationKind::Initialize | ObservationKind::PermissionProfiles => {}
+        }
+        Ok(self.state)
+    }
+
     fn match_thread_pair(&mut self) -> Result<PreflightState, ProviderError> {
         if let (Some(reply), Some(note)) = (&self.thread_id, &self.notified_thread_id) {
             if reply != note {
@@ -389,6 +506,9 @@ impl PreflightExchange {
         // Codex reports workspace routing readiness asynchronously, so its
         // account note can land while the thread starts (the only later state
         // in which the sidecar reads frames).
+        if self.observing {
+            return self.accept_observing(input);
+        }
         if self.state == PreflightState::ThreadStarting
             && input.json()?.get("method").and_then(|m| m.as_str()) == Some("account/updated")
         {
@@ -721,6 +841,79 @@ mod tests {
     fn thread_reply(result: &Value) -> BoundedObservation {
         BoundedObservation::new(serde_json::to_vec(&json!({"id":5,"result":result})).unwrap())
             .unwrap()
+    }
+
+    /// Orca-style stage 1: whatever the person's own Codex reports (another
+    /// home, a user config with MCP and managed requirements, an API-key
+    /// account, a catalog without the model, `credentials: null`, new and
+    /// unknown notes) is observed; only order, ids and the thread pair hold.
+    #[test]
+    fn observing_exchange_takes_reports_as_they_are_but_keeps_protocol_order() {
+        let cwd = std::path::Path::new(test_path!("/work/task"));
+        let mut flow = PreflightExchange::observing(
+            &ExpectedProfile { model: "test-model", reasoning_effort: "medium",
+                approval: crate::provider::vendor_observation::codex_preflight::CodexApprovalPolicy::OnRequest },
+            cwd, ExpectedPermission::WorkspaceWrite,
+        ).unwrap();
+        assert!(flow.is_observing());
+        let replies = [
+            json!({"userAgent":"codex/9","codexHome":"/Users/someone/.codex","platformFamily":"unix","platformOs":"macos","newField":1}),
+            json!({"config":{"model":"other","credentials":null,"mcp_servers":{"x":{"command":"y"}}},"layers":[{"name":{"type":"user"}}]}),
+            json!({"account":{"type":"apiKey"},"requiresOpenaiAuth":false}),
+            json!({"data":[{"id":"gpt-x","model":"gpt-x","newCatalogField":true}],"nextCursor":"more"}),
+            json!({"requirements":{"allowed_sandbox_modes":["read-only"]},"supportsSomethingNew":true}),
+        ];
+        for (index, result) in replies.iter().enumerate() {
+            flow.next_request().unwrap().unwrap();
+            for note in [r#"{"method":"configWarning","params":{"summary":"x"}}"#, r#"{"method":"brandNew/notice","params":{}}"#] {
+                flow.accept(&BoundedObservation::new(note.as_bytes().to_vec()).unwrap()).unwrap();
+            }
+            flow.accept(&reply(index, result)).unwrap();
+        }
+        assert_eq!(flow.state(), PreflightState::ObservationsMatched);
+        // The thread starts only in its own workspace, with the run's sandbox.
+        assert!(flow.start_thread(std::path::Path::new(test_path!("/work/other"))).is_err());
+        let mut flow2 = PreflightExchange::observing(
+            &ExpectedProfile { model: "test-model", reasoning_effort: "medium",
+                approval: crate::provider::vendor_observation::codex_preflight::CodexApprovalPolicy::OnRequest },
+            cwd, ExpectedPermission::WorkspaceWrite,
+        ).unwrap();
+        for (index, result) in replies.iter().enumerate() {
+            flow2.next_request().unwrap().unwrap();
+            flow2.accept(&reply(index, result)).unwrap();
+        }
+        let request = flow2.start_thread(cwd).unwrap();
+        let request: Value = serde_json::from_str(request.as_str()).unwrap();
+        assert_eq!(request["params"]["sandbox"], "workspace-write");
+        assert_eq!(request["params"]["config"]["sandbox_workspace_write"]["network_access"], false);
+        // The person's own MCP server reported by config/read is turned off by name.
+        assert_eq!(request["params"]["config"]["mcp_servers"], json!({"x":{"enabled":false}}));
+        flow2.accept(&BoundedObservation::new(br#"{"method":"account/updated","params":{"authMode":"apikey","future":1}}"#.to_vec()).unwrap()).unwrap();
+        flow2.accept(&thread_reply(&json!({"thread":{"id":"t-1","newField":true},"model":"anything"}))).unwrap();
+        flow2.accept(&BoundedObservation::new(br#"{"method":"thread/started","params":{"thread":{"id":"t-1","extra":2}}}"#.to_vec()).unwrap()).unwrap();
+        assert_eq!(flow2.matched_thread_id(), Some("t-1"));
+        // Not signed in stops it at the account step.
+        let mut flow4 = PreflightExchange::observing(
+            &ExpectedProfile { model: "test-model", reasoning_effort: "medium",
+                approval: crate::provider::vendor_observation::codex_preflight::CodexApprovalPolicy::OnRequest },
+            cwd, ExpectedPermission::ReadOnly,
+        ).unwrap();
+        for (index, result) in replies.iter().take(2).enumerate() {
+            flow4.next_request().unwrap().unwrap();
+            flow4.accept(&reply(index, result)).unwrap();
+        }
+        flow4.next_request().unwrap().unwrap();
+        assert!(flow4.accept(&reply(2, &json!({"account":null,"requiresOpenaiAuth":true}))).is_err());
+        assert_eq!(flow4.diagnostic_stage(), "not signed in");
+        // A broken protocol still stops it: a reply out of order.
+        let mut flow3 = PreflightExchange::observing(
+            &ExpectedProfile { model: "test-model", reasoning_effort: "medium",
+                approval: crate::provider::vendor_observation::codex_preflight::CodexApprovalPolicy::OnRequest },
+            cwd, ExpectedPermission::ReadOnly,
+        ).unwrap();
+        flow3.next_request().unwrap().unwrap();
+        assert!(flow3.accept(&reply(2, &replies[2])).is_err());
+        assert_eq!(flow3.state(), PreflightState::Failed);
     }
 
     #[test]

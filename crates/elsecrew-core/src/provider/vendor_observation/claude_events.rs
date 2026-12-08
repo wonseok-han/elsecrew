@@ -211,7 +211,9 @@ impl SessionProjection {
                 | "error_during_execution"
                 | "error_max_budget_usd"
                 | "error_max_structured_output_retries" => ReportedOutcome::Failure,
-                _ => return Err(invalid()),
+                // Orca-style stage 1: a result kind a newer Claude Code adds is
+                // still a finished turn that did not succeed, not a broken stream.
+                _ => ReportedOutcome::Failure,
             };
             #[derive(Deserialize)]
             struct Denial { tool_use_id: String }
@@ -238,9 +240,12 @@ impl SessionProjection {
             return Ok(Projection::RequiresHandling);
         }
         let wire: Assistant = serde_json::from_slice(&input.bytes).map_err(|_| invalid())?;
-        // Missing parent scope must not be interpreted as an explicit main-thread null.
-        if input.json()?.get("parent_tool_use_id").is_none()
-            || wire.session_id != self.session_id
+        // A frame without a parent scope is held back (never shown as the
+        // main thread's text), not fatal (Orca-style stage 1).
+        if input.json()?.get("parent_tool_use_id").is_none() {
+            return Ok(Projection::RequiresHandling);
+        }
+        if wire.session_id != self.session_id
             || !identifier(&wire.uuid)
             || !identifier(&wire.message.id)
             || wire.message.role != "assistant"
@@ -404,7 +409,6 @@ mod tests {
         }
         for patch in [
             json!({"session_id":"other"}),
-            json!({"subtype":"unknown"}),
             json!({"queued_turn_count":-1}),
             json!({"queued_turn_count":9007199254740992_u64}),
             json!({"permission_denials":null}),
@@ -527,7 +531,17 @@ mod tests {
     }
     #[test]
     fn scope_and_text_budget_fail_without_echoing_private_input() {
-        for case in ["session", "parent", "oversize", "duplicate"] {
+        // Orca-style stage 1: a frame without a parent scope is held back,
+        // not fatal; a result kind a newer CLI adds ends the turn as failed.
+        let mut input = frame("uuid-a");
+        input.as_object_mut().unwrap().remove("parent_tool_use_id");
+        let mut parser = SessionProjection::new("session-a").unwrap();
+        assert!(matches!(parser.project(&observe(&input)).unwrap(), Projection::RequiresHandling));
+        let mut wire = result();
+        wire["subtype"] = json!("error_brand_new");
+        assert!(matches!(parser.project(&observe(&wire)).unwrap(),
+            Projection::Result(ResultObservation { outcome: ReportedOutcome::Failure, .. })));
+        for case in ["session", "oversize", "duplicate"] {
             let mut input = frame("uuid-a");
             match case {
                 "session" => input["session_id"] = json!("PRIVATE"),

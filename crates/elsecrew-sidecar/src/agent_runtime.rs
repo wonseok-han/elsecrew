@@ -1995,6 +1995,52 @@ impl AgentRuntime {
         &self,
         runtime: &str,
     ) -> Result<AgentCapabilitySnapshotV1, ProjectFailure> {
+        Self::unobserved_capability(runtime, "unknown")
+    }
+
+    /// Orca-style stage 1: the person's own CLI was not found (login PATH,
+    /// pinned path, known install places). A capability query still answers
+    /// "not installed — nothing can start" so the screens and the team loop
+    /// can say so; starts, model lists and sign-ins keep refusing with
+    /// `providerExecutableMissing` (`Sidecar::require_provider_connection`).
+    /// A scoped query keeps its exact task and role scope.
+    pub(crate) fn not_installed_capability(
+        &self,
+        storage: &Storage,
+        request: &elsecrew_protocol::agent_adapter_v1::AgentCapabilitiesRequestV1,
+    ) -> Result<Value, ProjectFailure> {
+        validate_agent_adapter_payload_v1(
+            "capabilitiesRequest",
+            &serde_json::to_value(request).map_err(json_failure)?,
+        )
+        .map_err(contract_failure)?;
+        let mut snapshot = Self::unobserved_capability(&request.runtime, "notInstalled")?;
+        if let (Some(chat_id), Some(role_id)) = (&request.chat_id, &request.role_id) {
+            let chat = actual_chat_projection(storage, chat_id)?["record"].clone();
+            let runtime = chat["roleSnapshots"]
+                .as_array()
+                .and_then(|roles| roles.iter().find(|role| role["roleId"] == *role_id))
+                .ok_or_else(|| ProjectFailure::manifest("chat role snapshot is missing"))?["runtime"]
+                .clone();
+            if runtime != request.runtime.as_str() {
+                return Err(ProjectFailure::manifest("capability runtime differs from stored role"));
+            }
+            snapshot.scope = Some(capability_scope(&chat, role_id)?);
+            snapshot.fingerprint =
+                compute_agent_capability_fingerprint_v1(&snapshot).map_err(contract_failure)?;
+        }
+        let value = serde_json::to_value(snapshot).map_err(json_failure)?;
+        validate_agent_adapter_payload_v1("capabilitySnapshot", &value)
+            .map_err(contract_failure)?;
+        Ok(value)
+    }
+
+    /// A capability with no provider evidence: `unknown` (not observed) or
+    /// `notInstalled` (the CLI was not found). Never startable.
+    fn unobserved_capability(
+        runtime: &str,
+        installation_state: &str,
+    ) -> Result<AgentCapabilitySnapshotV1, ProjectFailure> {
         let platform = if cfg!(target_os = "macos") {
             "darwin"
         } else {
@@ -2005,7 +2051,7 @@ impl AgentRuntime {
             schema_version: 1,
             runtime: runtime.into(),
             platform: platform.into(),
-            installation_state: "unknown".into(),
+            installation_state: installation_state.into(),
             auth_state: "unknown".into(),
             executable: None,
             models: Vec::new(),
@@ -2017,10 +2063,10 @@ impl AgentRuntime {
             },
             can_start: false,
             blocked_reason: Some(
-                if platform == "darwin" {
-                    "capabilityUnknown"
-                } else {
-                    "platformUnsupported"
+                match (platform, installation_state) {
+                    ("darwin", "notInstalled") => "notInstalled",
+                    ("darwin", _) => "capabilityUnknown",
+                    _ => "platformUnsupported",
                 }
                 .into(),
             ),

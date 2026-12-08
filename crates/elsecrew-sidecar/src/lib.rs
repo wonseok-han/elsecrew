@@ -16,10 +16,12 @@ mod project;
 #[cfg(windows)]
 mod git_preparation;
 mod process_spawn;
+#[cfg(unix)]
+mod cli_locator;
+#[cfg(all(test, target_os = "macos"))]
+mod stage1_offline_probe;
 #[cfg(target_os = "macos")]
 mod provider_claude_login;
-#[cfg(target_os = "macos")]
-mod provider_claude_refresh;
 #[cfg(target_os = "macos")]
 mod provider_claude_profile;
 #[cfg(unix)]
@@ -1159,6 +1161,9 @@ impl Sidecar {
         }
         let from_seal = storage.opened_from_seal();
         let mut projects = ProjectManager::new(&database_path)?;
+        // The CLI paths pinned in Settings (Orca-style stage 1).
+        #[cfg(unix)]
+        projects.apply_cli_paths();
         admission_not_cancelled(cancellation)?;
         storage.recover_unclean_shutdown()?;
         let g5 = chat::G5Manager::default();
@@ -1646,6 +1651,28 @@ impl Sidecar {
                         self.projects.provider_connections()
                     };
                     connections.map(|connections| project::ProjectAction {result:serde_json::json!({"schemaVersion":1,"action":action,"connections":connections}),..Default::default()})
+                }
+                #[cfg(unix)]
+                Some(action @ ("getCliPaths" | "setCliPath")) => {
+                    // Orca-style stage 1: the person's own `claude` and
+                    // `codex`, where they were found or pinned, and their
+                    // version. Nothing here reads a sign-in.
+                    let saved = if action == "setCliPath" {
+                        let params = require_exact_params(&request.params, &["action", "runtime", "path"]).map_err(invalid_params)?;
+                        let path = match &params["path"] {
+                            Value::Null => None,
+                            Value::String(path) => Some(path.as_str()),
+                            _ => return Err(invalid_params("invalid cli path".into())),
+                        };
+                        self.projects.set_cli_path(param_string(params, "runtime").map_err(invalid_params)?, path)
+                    } else {
+                        require_exact_params(&request.params, &["action"]).map_err(invalid_params)?;
+                        self.projects.cli_paths()
+                    };
+                    saved.map(|_| project::ProjectAction { result: serde_json::json!({"schemaVersion":1,"action":action,"cli":{
+                        "codex": cli_locator::describe(cli_locator::Cli::Codex),
+                        "claude-code": cli_locator::describe(cli_locator::Cli::Claude),
+                    }}), ..Default::default() })
                 }
                 Some(action @ ("getRunLimits" | "setRunLimit")) => {
                     // How many runs of a provider may work at once (ADE multi-project P3′).
@@ -2590,15 +2617,26 @@ impl Sidecar {
         launching && self.install.blocks_provider_launch(&self.storage)
     }
 
-    fn require_provider_connection(&self, request: &RequestV1) -> Result<(), SidecarError> {
-        if !self.agent_runtime.uses_native_providers() || !matches!(request.method.as_str(), "run.startAgent" | "agent.getCapabilities" | "agent.getModelChoices") { return Ok(()); }
+    /// The provider must be connected in Settings and its CLI found.
+    /// `Ok(true)`: a capability query whose CLI is missing — it is answered
+    /// with a "not installed" capability (`canStart: false`) instead of an
+    /// error. Starts and model lists still refuse (`cli_gate`).
+    fn require_provider_connection(&self, request: &RequestV1) -> Result<bool, SidecarError> {
+        if !self.agent_runtime.uses_native_providers() || !matches!(request.method.as_str(), "run.startAgent" | "agent.getCapabilities" | "agent.getModelChoices") { return Ok(false); }
         let runtime = if request.method == "run.startAgent" {
             let chat = self.storage.projection_record("chat", request.params["chatId"].as_str().unwrap_or_default())?.ok_or_else(|| SidecarError::new("invalidParams","missing chat"))?;
             chat["record"]["roleSnapshots"].as_array().and_then(|roles| roles.iter().find(|r|r["roleId"] == request.params["roleId"])).and_then(|r| r["runtime"].as_str()).unwrap_or_default().to_owned()
         } else { request.params["runtime"].as_str().unwrap_or_default().to_owned() };
         let connections = self.projects.provider_connections().map_err(|_| SidecarError::new("providerDisconnected","connection settings unavailable"))?;
         if connections[&runtime] != true { return Err(SidecarError::new("providerDisconnected","connect the provider in settings before using it")); }
-        Ok(())
+        // Orca-style stage 1: the person's own CLI must be found (login PATH
+        // or the path pinned in Settings). Being signed in is checked by the
+        // start's own preflight (`claude auth status`, Codex `account/read`).
+        #[cfg(all(unix, not(test)))]
+        if let Some(cli) = cli_locator::Cli::from_runtime(&runtime) {
+            return cli_gate(&request.method, cli_locator::locate(cli).map(drop));
+        }
+        Ok(false)
     }
 
     /// The provider a start request's role runs on, from its task's team.
@@ -2644,7 +2682,7 @@ impl Sidecar {
         if let Some(held) = self.preview_build_refusal(&request) {
             return Ok(held);
         }
-        self.require_provider_connection(&request)?;
+        let cli_missing = self.require_provider_connection(&request)?;
         // The team loop sends its checks and starts here directly, past the
         // outer admission: an installation in progress holds them as well
         // (PR #20 review B1).
@@ -2654,6 +2692,18 @@ impl Sidecar {
         {
             return Ok(HandledRequest::response(error_response(&request, "providerBusy", "requestBlocked",
                 "installation and provider work cannot overlap; check status or request cancellation")));
+        }
+        if cli_missing {
+            // Only `agent.getCapabilities` gets here (`cli_gate`).
+            let input: elsecrew_protocol::agent_adapter_v1::AgentCapabilitiesRequestV1 =
+                serde_json::from_value(request.params.clone())
+                    .map_err(|_| SidecarError::new("invalidParams", "invalid discovery request"))?;
+            return Ok(HandledRequest::response(
+                match self.agent_runtime.not_installed_capability(&self.storage, &input) {
+                    Ok(capability) => success_response(&request, capability),
+                    Err(failure) => project_error_response(&request, &failure),
+                },
+            ));
         }
         if request.method == "run.startAgent" {
             if let Some(runtime) = self.start_runtime(&request) {
@@ -3253,6 +3303,19 @@ fn project_error_response(request: &RequestV1, failure: &ProjectFailure) -> Resp
             retryable: false,
             outcome_unknown: Some(failure.outcome_unknown),
         }),
+    }
+}
+
+/// Orca-style stage 1 CLI gate: what a request does when the person's own
+/// CLI is found or not. `Ok(true)` only for a capability query of a missing
+/// CLI (answered "not installed"); a start, a model list or any other
+/// failure keeps the error, so nothing launches without the CLI.
+#[cfg(unix)]
+fn cli_gate(method: &str, located: Result<(), SidecarError>) -> Result<bool, SidecarError> {
+    match located {
+        Ok(()) => Ok(false),
+        Err(missing) if method == "agent.getCapabilities" && missing.kind() == "providerExecutableMissing" => Ok(true),
+        Err(error) => Err(error),
     }
 }
 

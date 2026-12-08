@@ -1896,6 +1896,9 @@ button { font-weight: 500; transition: background-color 120ms, border-color 120m
 .m5-workbench .m5-setting-control { display: flex; flex: none; align-items: center; gap: var(--space-2); margin-left: auto; }
 .m5-workbench .m5-setting-detail { flex: 1 0 100%; min-width: 0; }
 .m5-workbench .m5-setting-detail:empty { display: none; }
+.m5-workbench .m5-cli-path-control { display: flex; gap: var(--space-2); align-items: center; min-width: 0; }
+.m5-workbench .m5-cli-path-control input { flex: 1 1 auto; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.m5-workbench .m5-setting-text small bdi { overflow-wrap: anywhere; }
 .m5-workbench .m5-setting-detail > p { margin: 0; color: var(--text-secondary); font-size: var(--text-s); }
 .m5-workbench .m5-setting-expand > summary { display: flex; align-items: center; gap: var(--space-4); width: 100%; list-style: none; cursor: pointer; }
 .m5-workbench .m5-setting-expand > summary::-webkit-details-marker { display: none; }

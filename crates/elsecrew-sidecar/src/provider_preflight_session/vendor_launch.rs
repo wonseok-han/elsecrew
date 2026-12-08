@@ -1,5 +1,6 @@
-//! Trusted signed Codex parent with provider-enforced named tool permissions.
-//! This is not the legacy outer sandbox and does not confine parent networking.
+//! The person's own Codex (Orca-style stage 1) with the run's permissions sent
+//! as `-c` overrides to Codex's own sandbox. This is not the legacy outer
+//! sandbox and does not confine parent networking.
 use super::*;
 use crate::provider_executable::PinnedExecutable;
 use std::path::{Path, PathBuf};
@@ -48,14 +49,13 @@ impl CodexCommand {
         permission: ExpectedPermission,
     ) -> Result<Self, SidecarError> {
         Self::with_pins(
-            PinnedExecutable::open_codex_signed(executable, false)?,
-            PinnedExecutable::open_codex_signed(helper, true)?,
+            PinnedExecutable::open_located(executable)?,
+            PinnedExecutable::open_located(helper)?,
             home, workspace, expected, permission,
         )
     }
 
-    /// The same command from both executables pinned (signatures checked)
-    /// ahead, off the engine's loop (ADE stabilization A). Arguments and
+    /// The same command from both executables pinned ahead, off the engine's loop (ADE stabilization A). Arguments and
     /// environment are composed here, from the files as they are now (PR #25
     /// review I2).
     pub(crate) fn with_pins(
@@ -68,11 +68,11 @@ impl CodexCommand {
         >,
         permission: ExpectedPermission,
     ) -> Result<Self, SidecarError> {
-        let mut args = super::named_discovery_arguments(home, workspace, expected, permission)
+        if workspace.starts_with(home) || home.starts_with(workspace) {
+            return Err(failure());
+        }
+        let args = super::run_arguments(workspace, expected, permission)
             .map_err(|_| failure())?;
-        args.push("--strict-config".into());
-        args.extend(["-c".into(), crate::provider_profile::codex_isolation_argument(home, workspace)
-            .map_err(|_| failure())?]);
         let borrowed: Vec<_> = args.iter().map(|arg| arg.as_os_str()).collect();
         let mut command =
             crate::provider_login_gate::command(executable.revalidate()?, &borrowed, workspace)

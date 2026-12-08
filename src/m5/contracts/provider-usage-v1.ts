@@ -1,5 +1,4 @@
 import { validateModelChoicesResult, type ModelChoicesResult } from "./model-choices-v1.ts";
-export const CLAUDE_USAGE_CHANNEL = "m5:claude-usage:v1";
 export type ProviderUsage = NonNullable<ModelChoicesResult["usage"]>;
 export type ClaudeUsageResult = { state: "available" | "unavailable" | "notConnected" | "expired" | "retryLater"; usage: ProviderUsage | null; checkedAt: number };
 export function validateClaudeUsageResult(value: unknown): ClaudeUsageResult {
@@ -10,4 +9,5 @@ export function validateClaudeUsageResult(value: unknown): ClaudeUsageResult {
   if ((result.state === "available") !== (result.usage !== null)) throw new Error("invalid usage state");
   return value as ClaudeUsageResult;
 }
-declare global { interface Window { m5ClaudeUsage?: { read(): Promise<ClaudeUsageResult> } } }
+// Orca-style stage 1: Claude usage is not read (no app access to a Claude
+// sign-in); the shape stays for the usage entry states shown.

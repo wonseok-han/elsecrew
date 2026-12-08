@@ -918,6 +918,10 @@ fn text_candidate_cases_with_output(
                 | "bound-native-write"
                 | "bound-interrupted"
                 | "bound-multiple"
+                // Orca-style stage 1: Codex reporting a different sandbox than
+                // the run sent is observed, not refused; the app's own
+                // workspace-write request still goes out with the thread.
+                | "bound-write-mismatch"
         );
         let mut fixture = Fixture::with_durable_output(durable);
         let snapshot = fixture.snapshot("req_sink_snapshot");
@@ -2221,8 +2225,11 @@ fn text_candidate_cases_with_output(
         }
         if failure == "bound-write-mismatch" {
             let requests = fs::read_to_string(&captured).unwrap();
-            assert!(!requests.contains("thread/start"));
-            assert!(!requests.contains("turn/start"));
+            let thread: Value = requests.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|request| request["method"] == "thread/start").expect("thread/start is sent");
+            assert_eq!(thread["params"]["sandbox"], "workspace-write");
+            assert_eq!(thread["params"]["config"]["sandbox_workspace_write"]["network_access"], false);
+            assert!(requests.contains("turn/start"));
         }
         if handler {
             let requests: Vec<Value> = fs::read_to_string(&captured)
@@ -2446,7 +2453,7 @@ fn text_candidate_cases_with_output(
                 run["state"],
                 match failure {
                     "bound" | "bound-handler" | "bound-native" | "bound-native-write"
-                    | "bound-multiple" => "succeeded",
+                    | "bound-multiple" | "bound-write-mismatch" => "succeeded",
                     "bound-interrupted" | "bound-cancel" | "bound-handler-cancel" => "canceled",
                     "bound-cleanup" => "recoveryRequired",
                     _ => "failed",

@@ -107,25 +107,25 @@ impl InitializeExchange {
             Some("control_response") => "control response envelope",
             _ => "unexpected startup frame",
         };
+        // Orca-style stage 1: fields a newer Claude Code adds are taken as
+        // they are; type, correlation id and success still have to hold.
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct Envelope {
             #[serde(rename = "type")]
             kind: String,
             response: Response,
         }
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct Response {
             subtype: String,
             request_id: String,
             response: Box<RawValue>,
-            // SDK 0.3.220 reports pending requests beside the result. A fresh
-            // app-owned initialization must not inherit any outstanding work.
-            #[serde(default)]
-            pending_permission_requests: Vec<serde_json::Value>,
-            #[serde(default)]
-            pending_user_dialog_requests: Vec<serde_json::Value>,
+            // SDK 0.3.220 also reports pending request lists beside the
+            // result; since stage 1 they are observed, not refused.
+            #[serde(default, rename = "pending_permission_requests")]
+            _pending_permission_requests: Vec<serde_json::Value>,
+            #[serde(default, rename = "pending_user_dialog_requests")]
+            _pending_user_dialog_requests: Vec<serde_json::Value>,
         }
         let wire: Envelope = serde_json::from_slice(&input.bytes).map_err(|_| {
             if let Ok(value) = input.json() {
@@ -145,8 +145,6 @@ impl InitializeExchange {
         if wire.kind != "control_response"
             || wire.response.subtype != "success"
             || wire.response.request_id != self.request_id
-            || !wire.response.pending_permission_requests.is_empty()
-            || !wire.response.pending_user_dialog_requests.is_empty()
             || !serde_json::from_str::<serde_json::Value>(wire.response.response.get())
                 .map_err(|_| invalid())?
                 .is_object()
@@ -165,15 +163,20 @@ impl InitializeExchange {
         self.diagnostic_stage = "model catalog identifiers or efforts";
         let valid_model = |s: &str| !s.is_empty() && s.len() <= 128 && !s.starts_with('-')
             && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b,b'-'|b'_'|b'.'));
+        // Orca-style stage 1: entries this app cannot show (a new effort name,
+        // an odd identifier, a repeat) are left out of the catalog, not fatal.
         let mut names = std::collections::BTreeSet::new();
-        if capabilities.models.len() > 128 || capabilities.models.iter().any(|entry| {
-            !valid_model(&entry.value) || !names.insert(entry.value.as_str())
-                || entry.resolved_model.as_deref().is_some_and(|s| !valid_model(s))
-                || entry.efforts.as_ref().is_some_and(|levels| levels.len() > 5
-                    || levels.iter().any(|s| !matches!(s.as_str(), "low"|"medium"|"high"|"xhigh"|"max"))
-                    || levels.iter().collect::<std::collections::BTreeSet<_>>().len() != levels.len())
-        }) { return Err(invalid()); }
-        self.models = capabilities.models;
+        let mut models = capabilities.models;
+        models.truncate(128);
+        models.retain(|entry| valid_model(&entry.value) && names.insert(entry.value.clone())
+            && entry.resolved_model.as_deref().is_none_or(valid_model));
+        for entry in &mut models {
+            if let Some(levels) = &mut entry.efforts {
+                let mut seen = std::collections::BTreeSet::new();
+                levels.retain(|s| matches!(s.as_str(), "low"|"medium"|"high"|"xhigh"|"max") && seen.insert(s.clone()));
+            }
+        }
+        self.models = models;
         self.hooks_applied = capabilities.hooks_applied == Some(true);
         self.default_permission_mode = capabilities.current_permission_mode.as_deref() == Some("default");
         // Keep only bounded capability/mode evidence, never account or raw response data.
@@ -203,8 +206,23 @@ impl InitializeExchange {
         self.diagnostic_stage
     }
 
-    /// Provider-reported catalog and mode, not account entitlement or confinement.
-    pub fn profile_model(&self, model: &str, effort: Option<&str>) -> Result<&str, ProviderError> {
+    /// Orca-style stage 1: the model the person picked, resolved through the
+    /// catalog when the catalog names it; otherwise it goes to the CLI as it
+    /// is and the CLI decides. Hooks and mode reports are observed only.
+    pub fn profile_model<'a>(&'a self, model: &'a str, _effort: Option<&str>) -> Result<&'a str, ProviderError> {
+        if self.state != State::Ready { return Err(invalid()); }
+        if let Some(entry) = self.models.iter().find(|entry| entry.value == model) {
+            return Ok(entry.resolved_model.as_deref().unwrap_or(&entry.value));
+        }
+        if let Some(entry) = self.models.iter().find(|entry| entry.resolved_model.as_deref() == Some(model)) {
+            return entry.resolved_model.as_deref().ok_or_else(invalid);
+        }
+        Ok(model)
+    }
+
+    /// The strict resolution used before stage 1, kept for its tests.
+    #[cfg(test)]
+    fn strict_profile_model(&self, model: &str, effort: Option<&str>) -> Result<&str, ProviderError> {
         if self.state != State::Ready || !self.hooks_applied || !self.default_permission_mode { return Err(invalid()); }
         // None requests the provider default, not a measured effective effort.
         let supports = |entry: &ModelEntry| effort.is_none_or(|effort| entry.supports_effort == Some(true)
@@ -236,9 +254,10 @@ impl InitializeExchange {
 mod tests {
     use super::*;
     #[test]
-    fn fresh_initialization_accepts_only_empty_pending_request_lists() {
+    fn fresh_initialization_observes_pending_request_lists() {
+        // Orca-style stage 1: a pending list is observed; a wrong type still fails.
         for key in ["pending_permission_requests", "pending_user_dialog_requests"] {
-            for (list, accepted) in [(json!([]), true), (json!([{}]), false), (json!(null), false)] {
+            for (list, accepted) in [(json!([]), true), (json!([{}]), true), (json!(null), false)] {
                 let mut exchange = InitializeExchange::new("init_a").unwrap();
                 exchange.request().unwrap();
                 let mut value = response();
@@ -273,14 +292,14 @@ mod tests {
         let mut exchange = InitializeExchange::new("init_a").unwrap();
         exchange.request().unwrap();
         exchange.accept_response(&input(&base)).unwrap();
-        assert_eq!(exchange.profile_model("opus", None).unwrap(), "claude-opus-test");
+        assert_eq!(exchange.strict_profile_model("opus", None).unwrap(), "claude-opus-test");
         let choices = exchange.display_models();
         assert_eq!(choices[0].model, "opus");
         assert_eq!(choices[0].resolved_model.as_deref(), Some("claude-opus-test"));
         assert_eq!(choices[0].reasoning_efforts, vec!["low", "high"]);
         assert!(!choices[0].is_default);
         assert!(!format!("{choices:?}").contains("SECRET"));
-        assert!(exchange.profile_model("other", None).is_err());
+        assert!(exchange.strict_profile_model("other", None).is_err());
         let mut no_effort = base.clone();
         let model = no_effort["response"]["response"]["models"][0].as_object_mut().unwrap();
         model.remove("supportsEffort");
@@ -288,22 +307,22 @@ mod tests {
         let mut defaults = InitializeExchange::new("init_a").unwrap();
         defaults.request().unwrap();
         defaults.accept_response(&input(&no_effort)).unwrap();
-        assert_eq!(defaults.profile_model("opus", None).unwrap(), "claude-opus-test");
-        assert!(defaults.profile_model("opus", Some("high")).is_err());
-        assert_eq!(exchange.profile_model("opus", Some("high")).unwrap(), "claude-opus-test");
-        assert_eq!(exchange.profile_model("claude-opus-test", Some("high")).unwrap(), "claude-opus-test");
-        assert!(exchange.profile_model("claude-opus-test", Some("max")).is_err());
-        assert!(exchange.profile_model("opus", Some("max")).is_err());
-        assert!(exchange.profile_model("other", Some("high")).is_err());
+        assert_eq!(defaults.strict_profile_model("opus", None).unwrap(), "claude-opus-test");
+        assert!(defaults.strict_profile_model("opus", Some("high")).is_err());
+        assert_eq!(exchange.strict_profile_model("opus", Some("high")).unwrap(), "claude-opus-test");
+        assert_eq!(exchange.strict_profile_model("claude-opus-test", Some("high")).unwrap(), "claude-opus-test");
+        assert!(exchange.strict_profile_model("claude-opus-test", Some("max")).is_err());
+        assert!(exchange.strict_profile_model("opus", Some("max")).is_err());
+        assert!(exchange.strict_profile_model("other", Some("high")).is_err());
         exchange.close();
-        assert!(exchange.profile_model("opus", Some("high")).is_err());
+        assert!(exchange.strict_profile_model("opus", Some("high")).is_err());
         for field in ["hooks_applied", "models", "current_permission_mode"] {
             let mut wire = base.clone();
             wire["response"]["response"].as_object_mut().unwrap().remove(field);
             let mut exchange = InitializeExchange::new("init_a").unwrap();
             exchange.request().unwrap();
             exchange.accept_response(&input(&wire)).unwrap();
-            assert!(exchange.profile_model("opus", Some("high")).is_err());
+            assert!(exchange.strict_profile_model("opus", Some("high")).is_err());
         }
         for mode in ["bypassPermissions", "acceptEdits", "auto", "plan", "unknown"] {
             let mut wire = base.clone();
@@ -311,15 +330,20 @@ mod tests {
             let mut exchange = InitializeExchange::new("init_a").unwrap();
             exchange.request().unwrap();
             exchange.accept_response(&input(&wire)).unwrap();
-            assert!(exchange.profile_model("opus", Some("high")).is_err());
+            assert!(exchange.strict_profile_model("opus", Some("high")).is_err());
         }
         let mut duplicate = base.clone();
         let entry = duplicate["response"]["response"]["models"][0].clone();
         duplicate["response"]["response"]["models"].as_array_mut().unwrap().push(entry);
+        // A repeated entry is left out of the catalog (stage 1), not fatal.
         let mut exchange = InitializeExchange::new("init_a").unwrap();
         exchange.request().unwrap();
-        assert!(exchange.accept_response(&input(&duplicate)).is_err());
-        assert!(exchange.profile_model("opus", Some("high")).is_err());
+        exchange.accept_response(&input(&duplicate)).unwrap();
+        assert_eq!(exchange.display_models().len(), base["response"]["response"]["models"].as_array().unwrap().len());
+        // The observing resolution: a catalog name resolves, anything else
+        // goes to the CLI as it is.
+        assert_eq!(exchange.profile_model("opus", Some("high")).unwrap(), "claude-opus-test");
+        assert_eq!(exchange.profile_model("brand-new-model", Some("ultra")).unwrap(), "brand-new-model");
     }
     #[test]
     fn resolved_model_does_not_pick_an_arbitrary_conflicting_alias() {
@@ -334,17 +358,17 @@ mod tests {
             let mut exchange = InitializeExchange::new("init_a").unwrap();
             exchange.request().unwrap();
             exchange.accept_response(&input(&wire)).unwrap();
-            assert!(exchange.profile_model("claude-model", Some("high")).is_err());
-            assert!(exchange.profile_model("claude-model", Some("low")).is_err());
-            assert_eq!(exchange.profile_model("opus", Some("low")).unwrap(), "claude-model");
-            assert!(exchange.profile_model("claude-model-new", Some("low")).is_err());
+            assert!(exchange.strict_profile_model("claude-model", Some("high")).is_err());
+            assert!(exchange.strict_profile_model("claude-model", Some("low")).is_err());
+            assert_eq!(exchange.strict_profile_model("opus", Some("low")).unwrap(), "claude-model");
+            assert!(exchange.strict_profile_model("claude-model-new", Some("low")).is_err());
             for entry in wire["response"]["response"]["models"].as_array_mut().unwrap() {
                 entry["supportedEffortLevels"] = json!(["high"]);
             }
             let mut consistent = InitializeExchange::new("init_a").unwrap();
             consistent.request().unwrap();
             consistent.accept_response(&input(&wire)).unwrap();
-            assert_eq!(consistent.profile_model("claude-model", Some("high")).unwrap(), "claude-model");
+            assert_eq!(consistent.strict_profile_model("claude-model", Some("high")).unwrap(), "claude-model");
         }
     }
     #[test]

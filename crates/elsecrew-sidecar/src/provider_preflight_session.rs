@@ -278,14 +278,8 @@ pub(crate) fn inspect_named_preflight_display_candidate(
     include_usage: bool,
 ) -> Result<ProviderInspection<'static, NamedProfileObservation>, SidecarError> {
     let home = profile.revalidate()?;
-    let mut flow = PreflightExchange::with_named_permission(
-        expected,
-        home.to_str().ok_or_else(failure)?,
-        workspace,
-        permission,
-    )
-    .map_err(|_| failure())?;
-    flow.require_startup_isolation(workspace).map_err(|_| failure())?;
+    let mut flow = PreflightExchange::observing(expected, workspace, permission)
+        .map_err(|_| failure())?;
     if include_usage { flow.enable_usage_display().map_err(|_| failure())?; }
     if cancel.load(Ordering::Acquire) {
         return Err(failure());
@@ -467,7 +461,7 @@ pub(crate) fn discovery_command(
     args.extend(["-c".into(), crate::provider_profile::codex_isolation_argument(home, home)?]);
     let references: Vec<_> = args.iter().map(std::ffi::OsString::as_os_str).collect();
     let mut command = crate::provider_login_gate::command(executable, &references, home)?;
-    discovery_environment(&mut command, home);
+    legacy_candidate_environment(&mut command, home);
     Ok(command)
 }
 
@@ -497,7 +491,7 @@ pub(crate) fn offline_discovery_command(
             }
         },
     )?;
-    discovery_environment(&mut command, home);
+    legacy_candidate_environment(&mut command, home);
     Ok(command)
 }
 
@@ -558,7 +552,55 @@ pub(crate) fn discovery_arguments(
     Ok(args)
 }
 
+/// Orca-style stage 1 run and discovery arguments for the person's own
+/// Codex: the run's model, effort, approval and Codex's own sandbox
+/// (`workspace-write` keeps `.git` read-only, no network, no other writable
+/// root) sent as `-c` overrides every time. The workspace's project layer
+/// stays untrusted (decision 2A). Nothing is compared against what Codex
+/// reports back.
+///
+/// `mcp_servers={}` alone does NOT turn the person's own MCP servers off: a
+/// `-c` table merges into theirs (measured 2026-12-04, codex-cli 0.173). The
+/// observing exchange turns each server `config/read` names off at thread
+/// start (`PreflightExchange::start_thread`). Their `~/.codex/AGENTS.md` still
+/// loads; no override for it exists while the sign-in home is shared.
+pub(crate) fn run_arguments(
+    workspace: &std::path::Path,
+    expected: &elsecrew_core::provider::vendor_observation::codex_preflight::ExpectedProfile<'_>,
+    permission: ExpectedPermission,
+) -> std::io::Result<Vec<std::ffi::OsString>> {
+    let invalid = || std::io::Error::other("invalid run workspace");
+    let path = PreflightExchange::validate_thread_cwd(workspace).map_err(|_| invalid())?;
+    let mut args = discovery_arguments(workspace, expected, permission)?;
+    // JSON string quoting is also TOML basic-string quoting for a validated
+    // path without control characters.
+    let quote = serde_json::to_string(path).map_err(|_| invalid())?;
+    for setting in [
+        "mcp_servers={}".to_owned(),
+        format!("projects={{{quote}={{trust_level=\"untrusted\"}}}}"),
+    ] {
+        args.extend([std::ffi::OsString::from("-c"), std::ffi::OsString::from(setting)]);
+    }
+    Ok(args)
+}
+
+/// The person's own home, so Codex uses their sign-in in `~/.codex` as their
+/// terminal does (Orca-style stage 1). `CODEX_HOME` is never set; the app
+/// folder is only the scratch place for temporary files.
 fn discovery_environment(command: &mut std::process::Command, home: &std::path::Path) {
+    if let Some(user_home) = std::env::var_os("HOME").filter(|value| std::path::Path::new(value).is_absolute()) {
+        command.env("HOME", user_home);
+    }
+    command
+        .env("TMPDIR", home.join("tmp"))
+        .env("PATH", crate::cli_locator::login_path());
+}
+
+/// The old app-profile candidates (`discovery_command`,
+/// `offline_discovery_command`; no product caller since Orca-style stage 1)
+/// keep the app folder as their whole Codex home, so they never reach the
+/// person's own sign-in.
+fn legacy_candidate_environment(command: &mut std::process::Command, home: &std::path::Path) {
     command
         .env("HOME", home)
         .env("CODEX_HOME", home)
@@ -1148,7 +1190,7 @@ mod tests {
                         sandbox_args.extend(args.iter().cloned());
                         let references: Vec<_> = sandbox_args.iter().map(std::ffi::OsString::as_os_str).collect();
                         let mut command = crate::provider_login_gate::command(std::path::Path::new("/usr/bin/sandbox-exec"), &references, &home)?;
-                        discovery_environment(&mut command, &home);
+                        legacy_candidate_environment(&mut command, &home);
                         return command.spawn();
                     }
                     let mut command = crate::provider_runtime_sandbox::command(
@@ -1157,7 +1199,7 @@ mod tests {
                         &args, &home, &workspace,
                         crate::provider_runtime_sandbox::WorkspaceAccess::ReadOnly,
                     )?;
-                    discovery_environment(&mut command, &home);
+                    legacy_candidate_environment(&mut command, &home);
                     // Exercise named-launch cwd semantics while retaining the
                     // probe's outer OS network/file restrictions.
                     command.current_dir(if login_probe { &home } else { &workspace });
@@ -1841,6 +1883,7 @@ IFS= read -r hold
             .get_envs()
             .map(|(key, value)| (key.to_str().unwrap(), value.unwrap().to_str().unwrap()))
             .collect();
+        // The old app-profile candidate keeps its own isolated Codex home.
         assert_eq!(env.len(), 4);
         assert_eq!(env["HOME"], home.to_str().unwrap());
         assert_eq!(env["CODEX_HOME"], home.to_str().unwrap());

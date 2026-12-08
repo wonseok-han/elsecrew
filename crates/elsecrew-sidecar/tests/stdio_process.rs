@@ -267,6 +267,167 @@ fn binary_ready_status_quit_flow_marks_clean_and_exits_zero() {
     assert!(clean.is_some());
 }
 
+/// Orca-style stage 1 (PR #34): with the person's own CLI missing, a
+/// capability query answers "not installed" (canStart false, scoped queries
+/// keep their scope), while a start, a model list and the login check still
+/// refuse with `providerExecutableMissing` and nothing runs. The CLIs are
+/// pinned to files that do not exist, so the result never depends on what the
+/// machine has installed; HOME is a temporary folder.
+#[cfg(target_os = "macos")]
+#[test]
+fn binary_missing_cli_capability_is_not_installed_while_start_models_and_login_refuse() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    let data = root.path().join("data");
+    let home = root.path().join("home");
+    for dir in [&source, &data, &home] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::write(source.join("file.txt"), "fixture").unwrap();
+    git(&source, &["init", "-q"]);
+    git(&source, &["add", "."]);
+    git(&source, &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", "-m", "fixture"]);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_elsecrew-sidecar"))
+        .arg("--stdio")
+        .current_dir(&data)
+        .env("HOME", &home)
+        .env("ELSECREW_GIT_WORKTREES", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let envelopes = spawn_envelope_reader(child.stdout.take().unwrap());
+    let EnvelopeV1::Event(ready_event) = receive_envelope(&envelopes) else { panic!("ready") };
+    let ready = ready_payload(&ready_event).unwrap();
+    let instance = ready.sidecar_instance_id.clone();
+    wait_for_storage_ready(&mut stdin, &envelopes, &instance, false);
+    let call = |stdin: &mut std::process::ChildStdin, id: &str, method: &str, params: serde_json::Value| {
+        write_request(stdin, &instance, id, method, params);
+        loop {
+            if let EnvelopeV1::Response(response) = receive_envelope(&envelopes) {
+                assert_eq!(response.request_id, id);
+                return response;
+            }
+        }
+    };
+
+    let missing = root.path().join("missing");
+    for (id, runtime, program) in [("pin_codex", "codex", "codex"), ("pin_claude", "claude-code", "claude")] {
+        let pinned = call(&mut stdin, id, "project.catalog",
+            serde_json::json!({"action":"setCliPath","runtime":runtime,"path":missing.join(program)}));
+        assert!(pinned.ok, "{:?}", pinned.error);
+    }
+    for (id, runtime) in [("connect_codex", "codex"), ("connect_claude", "claude-code")] {
+        let connected = call(&mut stdin, id, "project.catalog",
+            serde_json::json!({"action":"setProviderConnection","runtime":runtime,"connected":true}));
+        assert!(connected.ok, "{:?}", connected.error);
+    }
+
+    let open = call(&mut stdin, "open", "project.open", serde_json::json!({"selectedPath":source}));
+    let project_id = open.result.unwrap()["projectId"].as_str().unwrap().to_string();
+    let settings = call(&mut stdin, "roles", "project.getRoleSettings", serde_json::json!({"projectId":project_id}));
+    let settings = settings.result.unwrap();
+    // Every role needs a model before a task's workspace is prepared.
+    let updated = call(&mut stdin, "roles_update", "project.updateRoleSettings", serde_json::json!({
+        "projectId":project_id,"expectedRevision":settings["revision"],
+        "roles":[
+            {"roleId":"planning","runtime":"codex","modelSelector":"sol","reasoningEffort":"medium","permission":"readOnly"},
+            {"roleId":"coding","runtime":"claude-code","modelSelector":"claude-opus-5","reasoningEffort":null,"permission":"workspaceWrite"},
+            {"roleId":"review","runtime":"codex","modelSelector":"sol","reasoningEffort":"medium","permission":"readOnly"}
+        ]
+    }));
+    assert!(updated.ok, "{:?}", updated.error);
+    let settings = updated.result.unwrap();
+    let prepared = prepare_workspace(&mut stdin, &envelopes, &instance, &project_id, "prepare");
+    let created = call(&mut stdin, "chat", "chat.create", serde_json::json!({
+        "preparationId":prepared["preparationId"],"projectId":project_id,
+        "worktreeId":prepared["manifest"]["worktreeId"],
+        "workspaceIdentity":prepared["manifest"]["workspaceIdentity"],
+        "goal":"missing cli","expectedSettingsRevision":settings["revision"]
+    }));
+    assert!(created.ok, "{:?}", created.error);
+    let chat_id = created.result.unwrap()["chatId"].as_str().unwrap().to_string();
+    let detail = call(&mut stdin, "detail", "chat.get",
+        serde_json::json!({"chatId":chat_id,"afterEventSequence":0,"cursor":null,"limit":50}));
+    let detail = detail.result.unwrap();
+    let message_id = detail["messages"][0]["messageId"].as_str().unwrap().to_string();
+    let roles = detail["chat"]["roleSnapshots"].as_array()
+        .or_else(|| detail["roleSnapshots"].as_array())
+        .unwrap_or_else(|| panic!("role snapshots: {detail}"))
+        .clone();
+    let mut started_checks = 0;
+
+    for runtime in ["codex", "claude-code"] {
+        // Unscoped: answered, never startable.
+        let capability = call(&mut stdin, &format!("cap_{runtime}"), "agent.getCapabilities",
+            serde_json::json!({"runtime":runtime,"refresh":true}));
+        assert!(capability.ok, "{:?}", capability.error);
+        let capability = capability.result.unwrap();
+        assert_eq!(capability["canStart"], false);
+        assert_eq!(capability["installationState"], "notInstalled");
+        assert_eq!(capability["blockedReason"], "notInstalled");
+        assert_eq!(capability["executable"], serde_json::Value::Null);
+
+        // A model list needs the CLI itself.
+        let models = call(&mut stdin, &format!("models_{runtime}"), "agent.getModelChoices",
+            serde_json::json!({"runtime":runtime,"refresh":false}));
+        assert!(!models.ok);
+        assert_eq!(models.error.unwrap().code, "providerExecutableMissing", "{runtime}");
+
+        let Some(role) = roles.iter().find(|role| role["runtime"] == runtime) else { continue };
+        let role_id = role["roleId"].as_str().unwrap();
+        // Scoped: the same answer, bound to this task and role.
+        let scoped = call(&mut stdin, &format!("scoped_{runtime}"), "agent.getCapabilities",
+            serde_json::json!({"runtime":runtime,"refresh":true,"chatId":chat_id,"roleId":role_id}));
+        assert!(scoped.ok, "{:?}", scoped.error);
+        let scoped = scoped.result.unwrap();
+        assert_eq!(scoped["canStart"], false);
+        assert_eq!(scoped["blockedReason"], "notInstalled");
+        assert_eq!(scoped["scope"]["chatId"], chat_id.as_str());
+        assert_eq!(scoped["scope"]["roleId"], role_id);
+
+        // A start is refused before any run or team exists.
+        let start = call(&mut stdin, &format!("start_{runtime}"), "run.startAgent", serde_json::json!({
+            "chatId":chat_id,"roleId":role_id,"inputMessageIds":[message_id],
+            "expectedCapabilityFingerprint":scoped["fingerprint"]
+        }));
+        assert!(!start.ok);
+        assert_eq!(start.error.unwrap().code, "providerExecutableMissing", "{runtime}");
+        started_checks += 1;
+    }
+    assert_eq!(started_checks, 2, "both providers' starts were checked");
+    let after = call(&mut stdin, "after", "chat.get",
+        serde_json::json!({"chatId":chat_id,"afterEventSequence":0,"cursor":null,"limit":50}));
+    assert_eq!(after.result.unwrap()["agentRuns"], serde_json::json!([]));
+
+    // The login's installation check finds no CLI either.
+    for provider in ["codex", "claude"] {
+        let attempt = format!("diagnose-{provider}");
+        let started = call(&mut stdin, &format!("diag_{provider}"), "provider.login",
+            serde_json::json!({"action":"diagnose","attemptId":attempt,"provider":provider}));
+        assert!(started.ok, "{:?}", started.error);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let view = loop {
+            let status = call(&mut stdin, &format!("status_{provider}"), "provider.login",
+                serde_json::json!({"action":"status","provider":provider}));
+            let view = status.result.unwrap();
+            if view["state"] != "diagnosing" { break view; }
+            assert!(Instant::now() < deadline, "diagnose did not settle");
+            thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(view["state"], "failed", "{provider}");
+        assert_eq!(view["error"], "providerExecutableMissing", "{provider}");
+    }
+
+    let quit = call(&mut stdin, "quit", "app.prepareQuit", serde_json::json!({}));
+    assert_eq!(quit.result.unwrap()["safeToQuit"], true);
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
+
 #[test]
 fn binary_delayed_storage_still_emits_shell_ready_within_three_seconds() {
     let root = tempfile::tempdir().expect("temporary directory");
